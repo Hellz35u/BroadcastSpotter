@@ -3,9 +3,12 @@ package media;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
+import java.util.logging.Level;
 
 public class FFmpegManager {
 
+    private static final Logger LOGGER = Logger.getLogger(FFmpegManager.class.getName());
     private Process process;
 
     public FFmpegManager()
@@ -18,19 +21,27 @@ public class FFmpegManager {
         try
         {
             ProcessBuilder builder = new ProcessBuilder("ffmpeg", "-version");
-            builder.inheritIO();
+            builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            builder.redirectError(ProcessBuilder.Redirect.DISCARD);
             Process process = builder.start();
             int exitCode = process.waitFor();
-    
+            
+            if(exitCode != 0)
+            {
+                LOGGER.warning("FFmpeg check failed. Exit code: " + exitCode);
+            }
             return exitCode == 0;
         }
         catch (IOException e)
         {
+            LOGGER.log(Level.WARNING, "Failed to execute FFmpeg", e);
             return false;
         }
         catch (InterruptedException e)
         {
             Thread.currentThread().interrupt();
+
+            LOGGER.log(Level.WARNING, "FFmpeg availability check interrupted", e);
             return false;
         }
     }
@@ -51,6 +62,7 @@ public class FFmpegManager {
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 
         this.process = builder.start();
+        LOGGER.info("FFmpeg process started successfuly.");
     }
 
    
@@ -68,21 +80,28 @@ public class FFmpegManager {
 
             if (process.waitFor(5, TimeUnit.SECONDS))
             {
+                LOGGER.info("FFmpeg stopped gracefully.");
                 return;
             }
+
+            LOGGER.warning("Graceful shutdown timed out.");
         }
         catch (IOException e)
         {
-            System.err.println("Graceful shutdown failed: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Graceful shutdown failed.", e);
         }
 
         process.destroy();
 
         if (!process.waitFor(5, TimeUnit.SECONDS))
         {
+            LOGGER.warning("Forcing FFmpeg shutdown.");
+
             process.destroyForcibly();
             process.waitFor();
         }
+
+        LOGGER.info("FFmpeg process terminated.");
     }
     
 

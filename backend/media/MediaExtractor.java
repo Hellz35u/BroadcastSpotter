@@ -4,6 +4,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Logger;
+import java.util.logging.Level;
 
 public class MediaExtractor
 {
@@ -11,7 +13,8 @@ public class MediaExtractor
     public static final String VIDEO_DIRECTORY = "/output/video";
     private static final String SEGMENT_TIME = "10";
 
-    private FFmpegManager fFmpegManager;
+    private static final Logger LOGGER = Logger.getLogger(MediaExtractor.class.getName());
+    private final FFmpegManager fFmpegManager;
 
     public MediaExtractor()
     {
@@ -35,19 +38,29 @@ public class MediaExtractor
             throw new IllegalStateException("Extraction is already running.");
         }
 
-        if(extractAuido)
+        try
         {
-            Files.createDirectories(Path.of("output/audio"));
+            if(extractAuido)
+            {
+                Files.createDirectories(Path.of("output/audio"));
+            }
+    
+            if(extractVideo)
+            {
+                Files.createDirectories(Path.of("output/video"));
+            }
         }
-
-        if(extractVideo)
+        catch (IOException e)
         {
-            Files.createDirectories(Path.of("output/video"));
+            LOGGER.log(Level.SEVERE, "Failed to create output directories.", e);
+            throw e;
         }
 
         List<String> command = buildCommand(url, extractAuido, extractVideo);
 
         fFmpegManager.start(command);
+
+        LOGGER.info("Extraction process started. Audio: " + extractAuido + ", Video: " + extractVideo);
     }
 
     public void stopExtraction() throws InterruptedException
@@ -64,7 +77,7 @@ public class MediaExtractor
     {
         return fFmpegManager.getExitCode();
     }
-    
+
     private List<String> buildCommand(String url, boolean extractAuido, boolean extractVideo)
     {
 
@@ -87,7 +100,7 @@ public class MediaExtractor
             "-ar", "16000",
             "-f", "segment",
             "-segment_time", SEGMENT_TIME,
-            "output/audio/audio_%05d.wav"
+            AUDIO_DIRECTORY + "/audio_%05d.wav"
             ));
         }
 
@@ -98,7 +111,7 @@ public class MediaExtractor
             "-c:v", "copy",
             "-f", "segment",
             "-segment_time", SEGMENT_TIME,
-            "output/video/video_%05d.mp4"
+            VIDEO_DIRECTORY + "/video_%05d.mp4"
             ));
         }
 
