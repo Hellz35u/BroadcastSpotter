@@ -42,12 +42,12 @@ public class MediaExtractor
         {
             if(extractAuido)
             {
-                Files.createDirectories(Path.of("output/audio"));
+                Files.createDirectories(Path.of(AUDIO_DIRECTORY));
             }
     
             if(extractVideo)
             {
-                Files.createDirectories(Path.of("output/video"));
+                Files.createDirectories(Path.of(VIDEO_DIRECTORY));
             }
         }
         catch (IOException e)
