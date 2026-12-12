@@ -16,7 +16,7 @@ public class FFmpegManager {
         this.process = null;
     }
 
-    public boolean isFFpegAvailable()
+    public boolean isFFmpegAvailable()
     {
         try
         {
@@ -48,21 +48,29 @@ public class FFmpegManager {
 
     public void start(List<String> command) throws IOException
     {
-        if(!isFFpegAvailable())
+        if(!isFFmpegAvailable())
         {
-            throw new IllegalStateException("FFmpeg is not available or its version is unnsupported.");
+            throw new IllegalStateException("FFmpeg is not available or its version is unsupported.");
         }
         if(isRunning())
         {
-            throw new IllegalStateException("FFmpeg already runing!");
+            throw new IllegalStateException("FFmpeg already running!");
         }
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 
-        this.process = builder.start();
-        LOGGER.info("FFmpeg process started successfuly.");
+        try
+        {
+            this.process = builder.start();
+            LOGGER.info("FFmpeg process started successfully.");
+        }
+        catch (IOException e)
+        {
+            LOGGER.log(Level.SEVERE, "Failed to start FFmpeg process.", e);
+            throw e;
+        }
     }
 
    
