@@ -53,33 +53,38 @@ public class FFmpegManager {
         this.process = builder.start();
     }
 
+   
     public void stop() throws InterruptedException
     {
-        if(!isRunning()) return;
+        if (!isRunning())
+        {
+            return;
+        }
 
         try
         {
-            this.process.getOutputStream().write('q');
-            this.process.getOutputStream().flush();
+            process.getOutputStream().write('q');
+            process.getOutputStream().flush();
 
-            if(this.process.waitFor(5, TimeUnit.SECONDS))
+            if (process.waitFor(5, TimeUnit.SECONDS))
             {
                 return;
             }
         }
-        catch (IOException e) 
+        catch (IOException e)
         {
-            System.err.println("Failed to stop FFmpeg gracefully: " + e.getMessage());
+            System.err.println("Graceful shutdown failed: " + e.getMessage());
         }
 
-        this.process.destroy();
+        process.destroy();
 
-        if(!this.process.waitFor(5, TimeUnit.SECONDS))
+        if (!process.waitFor(5, TimeUnit.SECONDS))
         {
-            this.process.destroyForcibly();
-            this.process.waitFor();
+            process.destroyForcibly();
+            process.waitFor();
         }
     }
+    
 
     public boolean isRunning()
     {
