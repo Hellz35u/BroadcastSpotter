@@ -37,6 +37,10 @@ public class FFmpegManager {
 
     public void start(List<String> command) throws IOException
     {
+        if(!isFFpegAvailable())
+        {
+            throw new IllegalStateException("FFmpeg is not available or its version is unnsupported.");
+        }
         if(isRunning())
         {
             throw new IllegalStateException("FFmpeg already runing!");
