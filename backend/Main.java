@@ -8,7 +8,7 @@ public class Main
         MediaLogger.initialize();
         MediaExtractor extractor = new MediaExtractor();
 
-        String url = "https://n-160-6.cdn.avcom-bezeq.tv/webcache/redge-il/livehls/oil/kancdn-live/live/kan11/live.livx/playlist.m3u8";
+        String url = "https://www.mako.co.il/mako-vod-live-tv/VOD-6540b8dcb64fd31006.htm";
 
         extractor.startExtraction(url, true, false);
 

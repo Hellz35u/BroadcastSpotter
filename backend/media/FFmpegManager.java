@@ -65,6 +65,20 @@ public class FFmpegManager {
         {
             this.process = builder.start();
             LOGGER.info("FFmpeg process started successfully.");
+
+            this.process.onExit().thenAccept(finishedProcess -> {
+
+                int exitCode = finishedProcess.exitValue();
+
+                if (exitCode != 0)
+                {
+                    LOGGER.severe("FFmpeg failed. Exit code: " + exitCode);
+                }
+                else
+                {
+                    LOGGER.info("FFmpeg exited successfully.");
+                }
+            });
         }
         catch (IOException e)
         {
