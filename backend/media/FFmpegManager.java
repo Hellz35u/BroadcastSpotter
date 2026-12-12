@@ -1,5 +1,6 @@
 package media;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -8,12 +9,27 @@ import java.util.logging.Level;
 
 public class FFmpegManager {
 
+    private static final int STARTUP_TIMEOUT_SECONDS = 5;
+
     private static final Logger LOGGER = Logger.getLogger(FFmpegManager.class.getName());
-    private Process process;
+    private volatile boolean stopRequested = false;
+    private volatile Process process;
 
     public FFmpegManager()
     {
         this.process = null;
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try
+            {
+                stop();
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                LOGGER.log(Level.WARNING, "FFmpeg shutdown was interrupted.", e);
+            }
+        }));
     }
 
     public boolean isFFmpegAvailable()
@@ -46,11 +62,11 @@ public class FFmpegManager {
         }
     }
 
-    public void start(List<String> command) throws IOException
+    public void start(List<String> command) throws IOException, InterruptedException
     {
         if(!isFFmpegAvailable())
         {
-            throw new IllegalStateException("FFmpeg is not available or its version is unsupported.");
+            throw new IllegalStateException("FFmpeg is not available.");
         }
         if(isRunning())
         {
@@ -59,30 +75,51 @@ public class FFmpegManager {
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-        builder.redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.redirectError(ProcessBuilder.Redirect.appendTo(new File("backend/logs/ffmpeg.log")));
 
         try
         {
+            this.stopRequested = false;
             this.process = builder.start();
-            LOGGER.info("FFmpeg process started successfully.");
+
+            if (this.process.waitFor(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            {
+                throw new IOException("FFmpeg terminated during startup. Exit code: " + this.process.exitValue());
+            }
+
+            LOGGER.info("FFmpeg process is running after " + STARTUP_TIMEOUT_SECONDS
+                + "s startup check. PID: " + this.process.pid());
 
             this.process.onExit().thenAccept(finishedProcess -> {
 
                 int exitCode = finishedProcess.exitValue();
 
-                if (exitCode != 0)
+                if (stopRequested)
                 {
-                    LOGGER.severe("FFmpeg failed. Exit code: " + exitCode);
+                    LOGGER.info("FFmpeg stop was requested. Exit code: " + exitCode);
                 }
                 else
                 {
-                    LOGGER.info("FFmpeg exited successfully.");
+                    LOGGER.severe("FFmpeg terminated unexpectedly. Exit code: " + exitCode);
                 }
             });
         }
         catch (IOException e)
         {
             LOGGER.log(Level.SEVERE, "Failed to start FFmpeg process.", e);
+            throw e;
+        }
+        catch (InterruptedException e)
+        {
+            this.stopRequested = true;
+
+            if (isRunning())
+            {
+                this.process.destroyForcibly();
+            }
+
+            Thread.currentThread().interrupt();
+            LOGGER.log(Level.WARNING, "FFmpeg startup was interrupted.", e);
             throw e;
         }
     }
@@ -97,6 +134,7 @@ public class FFmpegManager {
 
         try
         {
+            this.stopRequested = true;
             process.getOutputStream().write('q');
             process.getOutputStream().flush();
 
@@ -141,7 +179,7 @@ public class FFmpegManager {
 
         if(isRunning())
         {
-            throw new IllegalStateException("FFMpeg is still running!");
+            throw new IllegalStateException("FFmpeg is still running!");
         }
 
         return this.process.exitValue();

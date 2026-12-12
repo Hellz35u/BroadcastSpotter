@@ -6,48 +6,70 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Logger;
 import java.util.logging.Level;
+import java.util.UUID;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 public class MediaExtractor
 {
-    public static final String AUDIO_DIRECTORY = "backend/output/audio";
-    public static final String VIDEO_DIRECTORY = "backend/output/video";
     private static final String SEGMENT_TIME = "10";
+    private static final String NETWORK_TIMEOUT = "15000000";
+    private static final String OUTPUT_DIRECTORY = "backend/output";
 
     private static final Logger LOGGER = Logger.getLogger(MediaExtractor.class.getName());
-    private final FFmpegManager fFmpegManager;
+    private final FFmpegManager ffmpegManager;
+    private String currentRunDirectory;
 
     public MediaExtractor()
     {
-        this.fFmpegManager = new FFmpegManager();
+        this.ffmpegManager = new FFmpegManager();
     }
 
-    public void startExtraction(String url, boolean extractAuido, boolean extractVideo) throws IOException
+    public void startExtraction(String url, boolean extractAudio, boolean extractVideo) throws IOException, InterruptedException
     {
         if(url == null || url.isBlank())
         {
             throw new IllegalArgumentException("URL cannot be null or empty.");
         }
 
-        if(!extractVideo && !extractAuido)
+        if(!extractVideo && !extractAudio)
         {
             throw new IllegalArgumentException("At least one media type must be selected.");
         }
 
-        if(fFmpegManager.isRunning())
+        if(ffmpegManager.isRunning())
         {
             throw new IllegalStateException("Extraction is already running.");
         }
 
         try
         {
-            if(extractAuido)
+            String mediaType;
+            if (extractAudio && extractVideo)
             {
-                Files.createDirectories(Path.of(AUDIO_DIRECTORY));
+                mediaType = "both";
+            }
+            else if (extractAudio)
+            {
+                mediaType = "audio";
+            }
+            else
+            {
+                mediaType = "video";
+            }
+
+            String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));
+            String runId = UUID.randomUUID().toString().substring(0, 8);
+
+            this.currentRunDirectory = OUTPUT_DIRECTORY + "/" + mediaType + "_" + timestamp + "_" + runId;
+            if(extractAudio)
+            {
+                Files.createDirectories(Path.of(currentRunDirectory, "audio"));
             }
     
             if(extractVideo)
             {
-                Files.createDirectories(Path.of(VIDEO_DIRECTORY));
+                Files.createDirectories(Path.of(currentRunDirectory, "video"));
             }
         }
         catch (IOException e)
@@ -56,42 +78,43 @@ public class MediaExtractor
             throw e;
         }
 
-        List<String> command = buildCommand(url, extractAuido, extractVideo);
+        List<String> command = buildCommand(url, extractAudio, extractVideo);
 
-        fFmpegManager.start(command);
+        ffmpegManager.start(command);
 
-        LOGGER.info("Extraction process started. Audio: " + extractAuido + ", Video: " + extractVideo);
+        LOGGER.info("Extraction process started. Audio: " + extractAudio
+            + ", Video: " + extractVideo
+            + ", Directory: " + currentRunDirectory);
     }
 
     public void stopExtraction() throws InterruptedException
     {
-        fFmpegManager.stop();   
+        ffmpegManager.stop();   
     }
 
     public boolean isExtracting()
     {
-        return fFmpegManager.isRunning();
+        return ffmpegManager.isRunning();
     }
 
     public int getExitCode()
     {
-        return fFmpegManager.getExitCode();
+        return ffmpegManager.getExitCode();
     }
 
-    private List<String> buildCommand(String url, boolean extractAuido, boolean extractVideo)
+    private List<String> buildCommand(String url, boolean extractAudio, boolean extractVideo)
     {
-
-        if(!extractAuido && !extractVideo)
-        {
-            throw new IllegalArgumentException("At least one media type must be selected!");
-        }
-
         List<String> command = new ArrayList<>();
 
-        command.addAll(List.of("ffmpeg", "-i", url));
-
+        command.addAll(List.of(
+            "ffmpeg",
+            "-loglevel", "warning",
+            "-nostats",
+            "-rw_timeout", NETWORK_TIMEOUT,
+            "-i", url
+        ));
         
-        if(extractAuido)
+        if(extractAudio)
         {
             command.addAll(List.of(
             "-map", "0:a:0",
@@ -100,7 +123,7 @@ public class MediaExtractor
             "-ar", "16000",
             "-f", "segment",
             "-segment_time", SEGMENT_TIME,
-            AUDIO_DIRECTORY + "/audio_%05d.wav"
+            currentRunDirectory + "/audio/audio_%05d.wav"
             ));
         }
 
@@ -111,11 +134,17 @@ public class MediaExtractor
             "-c:v", "copy",
             "-f", "segment",
             "-segment_time", SEGMENT_TIME,
-            VIDEO_DIRECTORY + "/video_%05d.mp4"
+            "-reset_timestamps", "1",
+            currentRunDirectory + "/video/video_%05d.mp4"
             ));
         }
 
         return command;
+    }
+
+    public String getCurrentRunDirectory()
+    {
+        return this.currentRunDirectory;
     }
 
 
