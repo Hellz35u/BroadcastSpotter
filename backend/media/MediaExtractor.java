@@ -9,8 +9,8 @@ import java.util.logging.Level;
 
 public class MediaExtractor
 {
-    public static final String AUDIO_DIRECTORY = "output/audio";
-    public static final String VIDEO_DIRECTORY = "output/video";
+    public static final String AUDIO_DIRECTORY = "backend/output/audio";
+    public static final String VIDEO_DIRECTORY = "backend/output/video";
     private static final String SEGMENT_TIME = "10";
 
     private static final Logger LOGGER = Logger.getLogger(MediaExtractor.class.getName());
