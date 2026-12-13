@@ -1,0 +1,2281 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ניטור שידורים – מדגים</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans-hebrew@5/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans-hebrew@5/500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans-hebrew@5/600.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/frank-ruhl-libre@5/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/frank-ruhl-libre@5/500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-mono@5/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-mono@5/500.css">
+<!--
+  מדגים ניטור שידורי טלוויזיה – ממשק משתמש (גרסה סופית מול נתוני דמה)
+  ------------------------------------------------------------------
+  קובץ יחיד, ללא תלויות (מלבד גופנים). כל הנתונים מגיעים מ־MockBackend,
+  שמדמה את השרת ומשמיע אירועים. כדי לחבר שרת אמיתי (WebSocket / SSE)
+  מחליפים את MockBackend באובייקט עם אותו ממשק שמזרים את אותם אירועים
+  אל ui.handle(evt):
+
+    { type:'status',  status:'connecting'|'monitoring'|'reconnecting'|'stopped'|'error',
+                      short?, message?, attempt?, nextInMs?, downForMs?, resumed? }
+    { type:'check',   id, label, state:'idle'|'pending'|'ok'|'fail', detail? }
+    { type:'segment', seg:{ id, start, end, text }, final:boolean }   // start/end: ms מתחילת הקליטה
+    { type:'segment-drop', id }                                       // מקטע ביניים שבוטל (ניתוק)
+    { type:'gap',     start, end, reason }                            // פער בכיסוי
+    { type:'detection', det, update:boolean }                         // זיהוי חדש או זיהוי שאוחד
+    { type:'capture', at }                                            // זמן הקליטה האחרון
+    { type:'clock',   sim, gapOpen }                                  // דופק שעון
+
+  פעולות מהממשק לשרת: start({channel,url}), stop(), setRules(rules).
+
+  סשנים: כל הפעלה יוצרת סשן עם תמלול, פערים, זיהויים ותמונת מצב של הכללים.
+  לכל סשן יש מקור וכללי ניטור משלו (s.rules); שינוי בסשן אחד לא משפיע על אחרים.
+  במדגים הסשנים נשמרים בדפדפן (localStorage). בשרת האמיתי כל סשן יישמר
+  כקובץ JSON בפורמט שמפיק ui.sessionJson(s) (schema: "tv-monitor/session@1"),
+  וזה הפורמט שמיועד להתממשקות עם מערכות אחרות.
+-->
+<style>
+:root{
+  --paper:#EEF1F4; --panel:#FFFFFF; --panel-2:#F7F9FA;
+  --ink:#16212C; --ink-2:#465464; --ink-3:#6F7C8A; --line:#D3D9E0; --line-2:#E5E9ED;
+  --band:#13283D; --band-2:#0C1D2D; --band-ink:#E9EFF5; --band-dim:#93A6B8; --band-line:#264561;
+  --live:#E5392C; --ok:#1C9A6B; --warn:#C98A00; --err:#CC3328; --info:#3B82C4;
+  --focus:#2F6FEB; --link:#1E5DBA;
+  --font-ui:'IBM Plex Sans Hebrew','Segoe UI',Arial,sans-serif;
+  --font-speech:'Frank Ruhl Libre','David','Times New Roman',serif;
+  --font-tc:'IBM Plex Mono',ui-monospace,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{
+  height:100vh; display:flex; flex-direction:column;
+  font:400 15px/1.5 var(--font-ui); color:var(--ink); background:var(--paper);
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+[hidden]{display:none !important}
+.tc{font-family:var(--font-tc);font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---------- Control band ---------- */
+.band{flex:none;background:var(--band);color:var(--band-ink);padding:14px 24px 12px}
+.band__row{display:flex;align-items:center;gap:20px 32px;flex-wrap:wrap}
+.brand{display:flex;flex-direction:column;line-height:1.25}
+.brand__name{font-weight:600;font-size:18px}
+.brand__sub{font-size:12.5px;color:var(--band-dim)}
+
+.tally{display:flex;align-items:center;gap:10px;padding:7px 14px;border:1px solid var(--band-line);border-radius:999px;min-width:180px}
+.tally__lamp{flex:none;width:12px;height:12px;border-radius:50%;background:#4F6478}
+.tally__label{font-weight:600}
+.tally__detail{color:var(--band-dim);font-size:13px;max-width:30ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tally[data-status=connecting] .tally__lamp{background:var(--info);animation:blink 1s steps(2,start) infinite}
+.tally[data-status=monitoring]{border-color:#5B2A2E}
+.tally[data-status=monitoring] .tally__lamp{background:var(--live);box-shadow:0 0 0 4px rgba(229,57,44,.22),0 0 14px rgba(229,57,44,.75)}
+.tally[data-status=reconnecting]{border-color:#6B5418}
+.tally[data-status=reconnecting] .tally__lamp{background:#F2B92B;animation:blink .8s steps(2,start) infinite}
+.tally[data-status=stopped] .tally__lamp{border-radius:2px;background:#93A6B8}
+.tally[data-status=error]{border-color:#8A3A33}
+.tally[data-status=error] .tally__lamp{background:transparent;border:3px solid #FF7466}
+@keyframes blink{to{opacity:.25}}
+
+.clock{display:flex;flex-direction:column;line-height:1.15}
+.clock__label{font-size:12.5px;color:var(--band-dim)}
+.clock__time{font-size:30px;font-weight:500;letter-spacing:.01em}
+
+.vu{display:flex;align-items:flex-end;gap:3px;height:30px}
+.vu i{width:4px;height:100%;border-radius:1px;background:#33506B;transform-origin:bottom;transform:scaleY(.1)}
+.is-live .vu i{background:#4CC38A;animation:vu var(--d) ease-in-out infinite alternate}
+@keyframes vu{0%{transform:scaleY(.18)}55%{transform:scaleY(var(--p))}100%{transform:scaleY(.4)}}
+
+.meters{display:flex;gap:28px;margin:0;margin-inline-start:auto}
+.meters div{display:flex;flex-direction:column;line-height:1.3}
+.meters dt{font-size:12.5px;color:var(--band-dim)}
+.meters dd{margin:0;font-size:16px;font-weight:500}
+
+.tape{margin-top:12px}
+.tape__lane{position:relative;height:10px;background:var(--band-2);border-radius:2px;overflow:hidden}
+.tape__fill{position:absolute;inset-block:0;inset-inline-start:0;width:0;background:#2C6B55}
+.tape__gap{position:absolute;inset-block:0;background:repeating-linear-gradient(135deg,#E5392C 0 3px,#6E1E19 3px 6px)}
+.tape__lane--det{height:14px;margin-top:4px;background:transparent;overflow:visible}
+.tape__mark{position:absolute;top:0;bottom:0;border:0;padding:0;background:var(--hl);cursor:pointer;border-radius:1px}
+.tape__mark--tick{width:3px}
+.tape__mark--range{top:3px;bottom:3px;min-width:5px;border-radius:2px;opacity:.9}
+.tape__scale{display:flex;justify-content:space-between;gap:12px;margin-top:5px;font-size:12px;color:var(--band-dim)}
+
+/* ---------- Layout ---------- */
+.layout{flex:1;min-height:0;display:grid;grid-template-columns:350px minmax(0,1fr) 430px;grid-template-areas:"setup transcript dets"}
+.pane{min-height:0;overflow:auto;display:flex;flex-direction:column}
+.pane--setup{grid-area:setup;background:var(--paper);border-inline-end:1px solid var(--line);padding:18px 20px 96px}
+.pane--transcript{grid-area:transcript;background:var(--panel);overflow:hidden;position:relative}
+.pane--dets{grid-area:dets;background:var(--paper);border-inline-start:1px solid var(--line)}
+.pane__head{position:sticky;top:0;z-index:2;background:inherit;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;padding:16px 20px 12px;border-bottom:1px solid var(--line-2)}
+.pane--transcript .pane__head{background:var(--panel)}
+.pane--dets .pane__head{background:var(--paper)}
+h2{margin:0;font-size:15.5px;font-weight:600}
+.pane--setup h2{margin-bottom:12px}
+.pane--setup h2.spaced{margin-top:28px;margin-bottom:4px}
+.count{font-size:13px;color:var(--ink-3);font-weight:400}
+.note{font-size:12.5px;color:var(--ink-3);margin:0 0 12px}
+
+/* ---------- Forms ---------- */
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:14px}
+.field>label,.field>.field__label{font-size:13.5px;font-weight:500;color:var(--ink-2)}
+.input{width:100%;min-height:40px;padding:8px 11px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+textarea.input{resize:vertical;line-height:1.45}
+.input:focus{outline:none;border-color:var(--focus);box-shadow:0 0 0 3px rgba(47,111,235,.18)}
+.input:disabled{background:var(--panel-2);color:var(--ink-3)}
+.input[dir=ltr]{text-align:left}
+.input[aria-invalid=true]{border-color:var(--err)}
+.field__hint{font-size:12.5px;color:var(--ink-3)}
+.field__error{font-size:12.5px;color:var(--err)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:8px 16px;border-radius:6px;border:1px solid transparent;font-weight:500;cursor:pointer;background:none}
+.btn--primary{background:var(--band);color:#fff}
+.btn--primary:hover:not(:disabled){background:#1C3A57}
+.btn--ghost{border-color:var(--line);background:var(--panel)}
+.btn--ghost:hover:not(:disabled){border-color:#AEB8C3}
+.btn--small{min-height:32px;padding:4px 11px;font-size:13.5px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn__rec{width:9px;height:9px;border-radius:50%;background:var(--live)}
+.btn__stop{width:9px;height:9px;border-radius:1px;background:currentColor}
+.textbtn{border:0;background:none;padding:2px 0;color:var(--link);cursor:pointer;font-size:13px;text-decoration:underline;text-underline-offset:2px}
+.textbtn--danger{color:var(--err)}
+
+.segctl{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--panel)}
+.segctl label{position:relative;cursor:pointer}
+.segctl input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.segctl span{display:block;padding:5px 12px;font-size:13.5px}
+.segctl label+label span{border-inline-start:1px solid var(--line)}
+.segctl input:checked+span{background:var(--band);color:#fff}
+.segctl input:focus-visible+span{outline:2px solid var(--focus);outline-offset:-2px}
+
+.switch{position:relative;display:inline-block;width:34px;height:20px;flex:none}
+.switch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.switch span{position:absolute;inset:0;background:#C3CBD4;border-radius:999px;transition:background .15s}
+.switch span::after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:inset-inline-start .15s}
+.switch input:checked+span{background:var(--ok)}
+.switch input:checked+span::after{inset-inline-start:17px}
+.switch input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
+
+.msg{margin-top:14px;padding:10px 12px;border:1px solid;border-radius:6px;font-size:13.5px}
+.msg b{display:block;margin-bottom:2px}
+.msg--error{background:#FDF0EF;border-color:#EDB7B2;color:#7E241D}
+.msg--warn{background:#FFF7E3;border-color:#EBCD82;color:#6A4B00}
+.msg--info{background:#EEF4FB;border-color:#C2D6EE;color:#23476F}
+
+.checks{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:9px}
+.check{display:grid;grid-template-columns:16px 1fr;gap:1px 10px;font-size:13.5px}
+.check__mark{width:16px;height:16px;margin-top:2px;border-radius:50%;border:2px solid var(--line);position:relative}
+.check[data-state=pending] .check__mark{border-color:var(--info);border-top-color:transparent;animation:spin .8s linear infinite}
+.check[data-state=ok] .check__mark{background:var(--ok);border-color:var(--ok)}
+.check[data-state=ok] .check__mark::after{content:"";position:absolute;left:3.5px;top:1px;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.check[data-state=fail] .check__mark{background:var(--err);border-color:var(--err)}
+.check[data-state=fail] .check__mark::after{content:"";position:absolute;left:5px;top:2px;width:2px;height:8px;background:#fff;box-shadow:0 0 0 0 #fff}
+.check__detail{grid-column:2;font-size:12.5px;color:var(--ink-3)}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- Rules ---------- */
+.rules{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:8px}
+.rule{display:grid;grid-template-columns:1fr auto;gap:8px 10px;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-inline-start:4px solid var(--deep);border-radius:6px}
+.rule.is-off{opacity:.55}
+.rule__kind{font-size:12px;color:var(--ink-3)}
+.rule__value{font-weight:500;line-height:1.45;overflow-wrap:anywhere}
+.hlword{background:var(--hl);padding:0 .15em;border-radius:2px}
+.rule__meta{font-size:12.5px;color:var(--ink-2);margin-top:2px}
+.rule__updated{font-size:12px;color:var(--ink-3);margin-top:2px}
+.rule__side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.rule__links{display:flex;gap:10px}
+
+.rule-form{display:grid;gap:12px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.rule-form .field{margin:0}
+
+/* ---------- Transcript ---------- */
+.transcript-head-tools{display:flex;align-items:center;gap:16px;margin-inline-start:auto;font-size:13px;color:var(--ink-2)}
+.inline-toggle{display:flex;align-items:center;gap:8px;cursor:pointer}
+.transcript{flex:1;min-height:0;overflow:auto;padding:6px 0 80px;scroll-behavior:auto}
+.seg{display:grid;grid-template-columns:84px minmax(0,1fr);gap:14px;padding:7px 24px 7px 20px;border-inline-start:3px solid transparent}
+.seg__tc{font-size:12.5px;color:var(--ink-3);padding-top:7px;justify-self:start}
+.seg__text{margin:0;max-width:66ch;font-family:var(--font-speech);font-size:19px;line-height:1.75}
+.seg--interim .seg__text{color:var(--ink-3)}
+.seg__state{font-family:var(--font-ui);font-size:12px;color:var(--ink-3);border:1px dashed var(--line);border-radius:4px;padding:0 6px;margin-inline-start:8px;vertical-align:2px}
+.seg--evidence{border-inline-start-color:var(--ev);background:linear-gradient(to left,var(--ev-bg),transparent 55%)}
+mark.hl{background:var(--hl);color:inherit;padding:0 .12em;border-radius:2px;cursor:pointer;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.gap-row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin:8px 24px 8px 20px;padding:9px 12px;border:1px dashed #E2A39D;border-radius:6px;background:repeating-linear-gradient(135deg,#FDF2F1 0 8px,#FAE7E5 8px 16px);color:#86261F;font-size:13.5px}
+.gap-row b{font-weight:600}
+.note-row{display:flex;align-items:center;gap:10px;margin:6px 24px 6px 20px;font-size:12.5px;color:var(--ink-3)}
+.note-row::before,.note-row::after{content:"";flex:1;height:1px;background:var(--line-2)}
+.empty{margin:auto;max-width:38ch;padding:48px 24px;text-align:center;color:var(--ink-3)}
+.empty b{display:block;color:var(--ink-2);font-weight:500;margin-bottom:4px}
+.jump-live{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);z-index:3;box-shadow:0 4px 14px rgba(19,40,61,.18)}
+.flash{animation:flash 1.8s ease-out}
+@keyframes flash{0%,30%{background-color:#FFF3BF}100%{background-color:transparent}}
+
+/* ---------- Detections ---------- */
+.filters{display:flex;gap:8px;flex-wrap:wrap;width:100%}
+.filters select{min-height:32px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:13.5px;max-width:220px}
+.dets{list-style:none;margin:0;padding:12px 16px 96px;display:grid;gap:10px;align-content:start}
+.det{padding:12px 14px;background:var(--panel);border:1px solid var(--line);border-inline-start:4px solid var(--deep);border-radius:6px}
+.det.is-new{animation:enter 1.6s ease-out}
+@keyframes enter{0%,25%{background:#FFF7D1}100%{background:var(--panel)}}
+.det__head{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
+.det__kind{font-size:12px;font-weight:500;color:var(--ink-2);border:1px solid var(--line);border-radius:999px;padding:0 8px;line-height:20px}
+.det__rule{display:flex;align-items:center;gap:6px;font-weight:600;font-size:14px;min-width:0;max-width:100%}
+.det__rule span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.swatch{flex:none;width:10px;height:10px;border-radius:2px;background:var(--hl);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+.det__time{margin-inline-start:auto;font-size:12.5px;color:var(--ink-2)}
+.det__quote{margin:10px 0 0;padding-inline-start:12px;border-inline-start:2px solid var(--line-2);font-family:var(--font-speech);font-size:16.5px;line-height:1.7}
+.det__quote p{margin:0}
+.det__quote p+p{margin-top:4px}
+.conf{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:12.5px;color:var(--ink-2)}
+.conf__bar{position:relative;flex:1;height:6px;background:var(--line-2);border-radius:3px}
+.conf__fill{position:absolute;inset-block:0;inset-inline-start:0;background:var(--deep);border-radius:3px}
+.conf__thr{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);border-radius:1px}
+.evidence{margin-top:10px;font-size:13.5px}
+.evidence ol{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.evidence li{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:baseline}
+.evidence .tc{font-size:12px;color:var(--ink-3)}
+.evidence .said{font-family:var(--font-speech);font-size:15.5px;line-height:1.6}
+.evidence .score{font-size:12px;color:var(--ink-3)}
+
+/* ---------- Demo panel & toast ---------- */
+.sim{position:fixed;bottom:16px;inset-inline-end:16px;z-index:20;width:290px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 28px rgba(19,40,61,.2);font-size:13.5px}
+.sim summary{display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;font-weight:600;list-style:none}
+.sim summary::-webkit-details-marker{display:none}
+.sim summary::after{content:"";margin-inline-start:auto;width:7px;height:7px;border:solid var(--ink-2);border-width:0 0 2px 2px;transform:rotate(-45deg) translateY(-2px)}
+.sim[open] summary::after{transform:rotate(135deg) translateY(-2px)}
+.sim__dot{width:8px;height:8px;border-radius:50%;background:#B583F2}
+.sim__body{display:grid;gap:12px;padding:0 14px 14px}
+.sim__body p{margin:0;color:var(--ink-3);font-size:12.5px}
+.sim__row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sim__row select{min-height:32px;border:1px solid var(--line);border-radius:6px;padding:2px 6px;background:var(--panel)}
+.sim label.chk{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
+.sim label.chk input{margin-top:4px}
+
+.toast{position:fixed;bottom:20px;left:50%;transform:translate(-50%,20px);z-index:30;max-width:min(560px,calc(100vw - 32px));padding:10px 16px;border-radius:6px;background:var(--band);color:#fff;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
+.toast.is-on{opacity:1;transform:translate(-50%,0)}
+
+/* ---------- v2: simplified flow ---------- */
+.live-src{display:grid;gap:4px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.live-src__name{font-weight:600}
+.live-src__url{font-size:12.5px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.live-src .btn{margin-top:8px;justify-self:start}
+.checks-wrap{margin-top:14px;font-size:13.5px}
+.checks-wrap summary{cursor:pointer;color:var(--ink-2);font-weight:500}
+.checks-wrap .checks{margin-top:10px}
+.kind-choice{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kind-choice label{position:relative;cursor:pointer}
+.kind-choice input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.kind-choice span{display:block;height:100%;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.kind-choice b{display:block;font-size:13.5px;font-weight:600}
+.kind-choice small{display:block;margin-top:2px;font-size:12px;line-height:1.4;color:var(--ink-3)}
+.kind-choice input:checked+span{border-color:var(--band);box-shadow:inset 0 0 0 1px var(--band);background:#F3F6F9}
+.kind-choice input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
+.rule-form input[type=range]{width:100%;accent-color:var(--band)}
+.range-ends{display:flex;justify-content:space-between;font-size:12px;color:var(--ink-3)}
+.head-end{margin-inline-start:auto}
+.newpill{width:100%;min-height:32px;border:0;border-radius:6px;background:var(--band);color:#fff;font-size:13px;cursor:pointer}
+.det__why{margin:10px 0 0;font-size:13.5px;color:var(--ink-2)}
+.det__conf{white-space:nowrap;color:var(--ink-3)}
+.det__more{display:grid;gap:14px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line-2)}
+.det__more .conf{margin-top:0}
+.evidence__title{margin-bottom:6px;font-size:13px;font-weight:500;color:var(--ink-2)}
+.evidence ol{margin-top:0}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0;font-size:12.5px}
+.facts dt{color:var(--ink-3)}
+.facts dd{margin:0}
+.dets>li,.evidence li>*,.facts dd{min-width:0}
+.det__quote,.evidence .said{overflow-wrap:anywhere}
+.det__actions{display:flex;align-items:center;gap:16px;margin-top:12px}
+.det__actions a{margin-inline-start:auto;color:var(--link);font-size:13px;text-underline-offset:2px}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none !important;transition:none !important}
+  .is-live .vu i{transform:scaleY(var(--p))}
+}
+
+/* ---------- v3: sidebar tabs, sessions, search, rule groups ---------- */
+.tabs{display:flex;gap:20px;margin:-6px 0 18px;border-bottom:1px solid var(--line)}
+.tab{border:0;background:none;padding:8px 0 10px;margin-bottom:-1px;border-bottom:2px solid transparent;font-weight:500;color:var(--ink-3);cursor:pointer}
+.tab:hover{color:var(--ink-2)}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--band)}
+.tab .count{margin-inline-start:2px}
+
+.sessions{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.session{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.session:hover{border-color:#B3BDC8}
+.session.is-selected{border-color:var(--band);box-shadow:inset 0 0 0 1px var(--band)}
+.session__main{display:grid;gap:3px;min-width:0;padding:10px 12px;border:0;background:none;text-align:start;cursor:pointer;border-radius:6px}
+.session__main:focus-visible{outline-offset:-2px}
+.session__top{display:flex;align-items:center;gap:8px;min-width:0}
+.session__name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session__meta{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12.5px;color:var(--ink-3)}
+.session__hits{font-size:12.5px;font-weight:500;color:var(--link)}
+.session__del{margin:10px 12px 0 10px;font-size:12.5px}
+.badge{flex:none;display:inline-flex;align-items:center;gap:5px;padding:0 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:19px;white-space:nowrap}
+.badge--live{background:#FDE8E6;color:#B42318}
+.badge--live::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--live)}
+.badge--ended{background:var(--panel-2);color:var(--ink-3);border:1px solid var(--line-2)}
+.side-empty{margin:0;padding:14px;font-size:13px;color:var(--ink-3);background:var(--panel-2);border:1px dashed var(--line);border-radius:6px}
+
+.rule-group+.rule-group{margin-top:26px}
+.rule-group h2{margin-bottom:2px}
+.rule-group .note{margin-bottom:10px}
+
+.head-title{display:flex;flex-direction:column;min-width:0}
+.head-sub{font-size:12.5px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search{display:flex;align-items:center;gap:4px;flex:1 1 240px;max-width:380px}
+.search input{flex:1;min-width:0;min-height:34px;padding:5px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.search input:focus{outline:none;border-color:var(--focus);box-shadow:0 0 0 3px rgba(47,111,235,.18)}
+.search__count{min-width:6.5em;font-size:12.5px;color:var(--ink-3);text-align:center;white-space:nowrap}
+.iconbtn{flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink-2);cursor:pointer;font-size:14px;line-height:1}
+.iconbtn:disabled{opacity:.4;cursor:default}
+mark.q{background:#DCE8FF;color:inherit;border-radius:2px;box-shadow:inset 0 -2px 0 #2F6FEB}
+mark.q.is-current{background:#2F6FEB;color:#fff;box-shadow:none}
+.transcript-head-tools{display:flex;align-items:center;gap:14px;margin-inline-start:auto;font-size:13px;color:var(--ink-2)}
+
+.toast{display:flex;align-items:center;gap:14px;pointer-events:none}
+.toast.is-on{pointer-events:auto}
+.toast button{border:0;background:none;padding:0;color:#9CC3FF;font-weight:600;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+
+/* ---------- v4: per-session workspace ---------- */
+.layout{grid-template-columns:300px minmax(0,1fr);grid-template-rows:none;grid-template-areas:"side main"}
+.pane--setup{grid-area:side}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.side-head h2{margin:0 !important}
+.badge--draft{background:#FFF6DD;color:#7A5900;border:1px solid #F0DB9C}
+.badge--connecting{background:#E8F1FB;color:#23558F}
+
+.main{grid-area:main;min-height:0;display:flex;flex-direction:column;background:var(--panel)}
+.welcome{margin:auto;max-width:46ch;padding:48px 24px;text-align:center;color:var(--ink-3)}
+.welcome h2{margin-bottom:6px;font-size:20px;color:var(--ink)}
+.welcome .btn{margin-top:18px}
+.sview{flex:1;min-height:0;display:flex;flex-direction:column}
+.shead{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 20px;padding:16px 24px 0;border-bottom:1px solid var(--line)}
+.shead__main{min-width:0}
+.shead__title{display:flex;align-items:center;gap:10px;min-width:0}
+.shead h1{margin:0;font-size:20px;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shead__src{display:flex;gap:14px;min-width:0;margin-top:3px;font-size:13px;color:var(--ink-3)}
+.shead__src .tc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shead__actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.shead__hint{max-width:30ch;font-size:12.5px;color:var(--ink-3)}
+.stabs{grid-column:1/-1;display:flex;gap:24px;margin-top:8px}
+.stabs .tab{padding:8px 0 11px}
+.strip{flex:none;padding:0 24px}
+.strip:empty{display:none}
+.strip .checks-wrap{margin:12px 0 0}
+.strip .msg{margin:12px 0}
+.sbody{flex:1;min-height:0;display:flex;flex-direction:column}
+.split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 430px}
+.split .pane{grid-area:auto}
+.settings{flex:1;min-height:0;overflow:auto;background:var(--paper)}
+.settings__inner{max-width:760px;padding:22px 24px 110px}
+.scope{margin:0 0 16px;padding:12px 14px;border:1px solid #C2D6EE;border-radius:6px;background:#EEF4FB;color:#23476F;font-size:13.5px}
+.scope b{display:block;margin-bottom:2px}
+.ssec{margin-bottom:14px;padding:18px 20px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.ssec h2{margin-bottom:2px}
+.ssec .note{margin-bottom:12px}
+.ssec .rule{background:var(--panel-2)}
+.ssec .side-empty{list-style:none}
+.field-row{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.copy-row{display:flex;gap:8px;flex-wrap:wrap}
+.copy-row select{flex:1;min-width:200px;min-height:32px;padding:3px 8px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.rule.is-readonly .rule__side{display:none}
+
+/* ---------- Responsive ---------- */
+@media (max-width:1320px){
+  .layout{grid-template-columns:280px minmax(0,1fr)}
+  .split{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.15fr) minmax(0,1fr)}
+  .split .pane--transcript{border-inline-end:0}
+  .split .pane--dets{border-inline-start:0;border-top:1px solid var(--line)}
+}
+@media (max-width:860px){
+  body{height:auto;min-height:100vh}
+  .band{padding:12px 16px}
+  .meters{margin-inline-start:0;gap:20px}
+  .layout{display:block}
+  .pane{overflow:visible}
+  .pane--setup{padding-bottom:24px;border:0;border-bottom:1px solid var(--line)}
+  .shead{grid-template-columns:minmax(0,1fr);padding:14px 16px 0}
+  .shead__actions{justify-content:flex-start}
+  .strip{padding:0 16px}
+  .split{display:block}
+  .pane--transcript{height:70vh}
+  .settings{overflow:visible}
+  .settings__inner{padding:16px 16px 96px}
+  .field-row{grid-template-columns:minmax(0,1fr)}
+  .seg{grid-template-columns:1fr;gap:0;padding:8px 16px}
+  .seg__tc{padding-top:0}
+  .seg__text{font-size:18px}
+  .sim{width:auto;inset-inline-start:16px}
+  .search{flex-basis:100%;max-width:none}
+  .search__count{min-width:0}
+}
+.shead__src>span:first-child{flex:none}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <div class="band__row">
+    <div class="brand">
+      <span class="brand__name">ניטור שידורים</span>
+      <span class="brand__sub">מדגים: זיהוי ביטויים ונושאים בשידור חי</span>
+    </div>
+
+    <div class="tally" id="tally" data-status="idle">
+      <span class="tally__lamp" aria-hidden="true"></span>
+      <span class="tally__label" id="tally-label" role="status">לא פעיל</span>
+      <span class="tally__detail" id="tally-detail"></span>
+    </div>
+
+    <div class="clock">
+      <span class="clock__label" id="clock-label">קליטה אחרונה</span>
+      <span class="clock__time tc" id="clock-time">--:--:--</span>
+    </div>
+
+    <div class="vu" aria-hidden="true" id="vu"></div>
+
+    <dl class="meters">
+      <div><dt>משך הסשן</dt><dd class="tc" id="m-elapsed">00:00:00</dd></div>
+      <div><dt>כיסוי</dt><dd id="m-coverage">–</dd></div>
+      <div><dt>זיהויים</dt><dd id="m-dets">0</dd></div>
+    </dl>
+  </div>
+
+  <div class="tape" aria-label="ציר כיסוי וזיהויים של הסשן הנבחר">
+    <div class="tape__lane" title="ירוק: זמן שנקלט. פסים אדומים: פער בכיסוי."><div class="tape__fill" id="tape-fill"></div><div id="tape-gaps"></div></div>
+    <div class="tape__lane tape__lane--det" id="tape-dets"></div>
+    <div class="tape__scale">
+      <time class="tc" id="tape-from">--:--:--</time>
+      <span id="tape-caption">לא נבחר סשן</span>
+      <time class="tc" id="tape-to">--:--:--</time>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- Sidebar: sessions menu -->
+  <aside class="pane pane--setup" aria-labelledby="h-sessions">
+    <div class="side-head">
+      <h2 id="h-sessions">סשנים <span class="count" id="sessions-count"></span></h2>
+      <button class="btn btn--primary btn--small" id="btn-new" type="button">סשן חדש</button>
+    </div>
+    <p class="note">לכל סשן יש מקור, כללי ניטור, תמלול וזיהויים משלו.</p>
+    <ul class="sessions" id="sessions" aria-label="רשימת סשנים"></ul>
+    <p class="side-empty" id="sessions-empty">עדיין אין סשנים. צרו סשן חדש, הגדירו לו מקור וכללים, והתחילו ניטור.</p>
+  </aside>
+
+  <section class="main" aria-label="הסשן הנבחר">
+    <div class="welcome" id="welcome">
+      <h2>אין סשן פתוח</h2>
+      <p id="welcome-text">צרו סשן חדש כדי להגדיר ערוץ וכללי ניטור, או בחרו סשן קיים מהרשימה.</p>
+      <button class="btn btn--primary" id="btn-new-2" type="button">סשן חדש</button>
+    </div>
+
+    <div class="sview" id="sview" hidden>
+      <div class="shead">
+        <div class="shead__main">
+          <div class="shead__title"><h1 id="s-title"></h1><span class="badge" id="s-badge"></span></div>
+          <div class="shead__src"><span id="s-channel"></span><span class="tc" id="s-url"></span></div>
+        </div>
+        <div class="shead__actions">
+          <span class="shead__hint" id="s-hint" hidden></span>
+          <button class="btn btn--primary" id="btn-start" type="button"><span class="btn__rec" aria-hidden="true"></span><span id="btn-start-label">התחלת ניטור</span></button>
+          <button class="btn btn--ghost" id="btn-stop" type="button" hidden><span class="btn__stop" aria-hidden="true"></span>עצירת הניטור</button>
+          <button class="btn btn--ghost" id="btn-dup" type="button" hidden>שכפול לסשן חדש</button>
+          <button class="btn btn--ghost" id="btn-json" type="button" disabled title="קובץ JSON עם פרטי הסשן, הכללים, התמלול והזיהויים">ייצוא JSON</button>
+        </div>
+        <div class="stabs" role="tablist" aria-label="תצוגת הסשן">
+          <button class="tab" role="tab" id="st-watch" aria-controls="panel-watch" aria-selected="true" type="button">תמלול וזיהויים</button>
+          <button class="tab" role="tab" id="st-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" type="button">מקור וכללים <span class="count" id="st-rules-count"></span></button>
+        </div>
+      </div>
+      <div class="strip" id="strip"></div>
+
+      <div class="sbody">
+        <div class="split" id="panel-watch" role="tabpanel" aria-labelledby="st-watch">
+          <section class="pane pane--transcript" aria-labelledby="h-transcript">
+            <div class="pane__head">
+              <h2 id="h-transcript">תמלול</h2>
+              <div class="search" role="search">
+                <input type="search" id="q" placeholder="חיפוש מילות מפתח" aria-label="חיפוש מילות מפתח בתמלול" autocomplete="off">
+                <span class="search__count" id="q-count" aria-live="polite"></span>
+                <button class="iconbtn" id="q-prev" type="button" aria-label="התוצאה הקודמת" disabled>&#8593;</button>
+                <button class="iconbtn" id="q-next" type="button" aria-label="התוצאה הבאה" disabled>&#8595;</button>
+              </div>
+              <div class="transcript-head-tools">
+                <label class="inline-toggle"><span class="switch"><input type="checkbox" id="t-autoscroll" checked><span></span></span>גלילה אוטומטית</label>
+              </div>
+            </div>
+            <div class="transcript" id="transcript" tabindex="0" aria-label="תמלול הסשן"></div>
+            <div class="empty" id="transcript-empty" hidden></div>
+            <button class="btn btn--primary btn--small jump-live" id="btn-jump" type="button" hidden>חזרה לשידור החי</button>
+          </section>
+
+          <section class="pane pane--dets" id="pane-dets" aria-labelledby="h-dets">
+            <div class="pane__head">
+              <h2 id="h-dets">זיהויים <span class="count" id="det-count"></span></h2>
+              <button class="btn btn--ghost btn--small head-end" id="btn-export" type="button" disabled>ייצוא CSV</button>
+              <div class="filters">
+                <div class="segctl" role="radiogroup" aria-label="סינון לפי סוג זיהוי">
+                  <label><input type="radio" name="f-kind" value="all" checked><span>הכל</span></label>
+                  <label><input type="radio" name="f-kind" value="literal"><span>מילולי</span></label>
+                  <label><input type="radio" name="f-kind" value="topic"><span>נושאי</span></label>
+                </div>
+                <select id="f-rule" aria-label="סינון לפי כלל"></select>
+              </div>
+              <button class="newpill" id="btn-new-dets" type="button" hidden></button>
+            </div>
+            <div id="dets-host"></div>
+            <div class="empty" id="dets-empty"><b>אין עדיין זיהויים</b>כל זיהוי יופיע כאן עם ציטוט מהתמלול, זמן התחלה וסיום וקישור למקור השידור.</div>
+            <div class="empty" id="dets-filtered" hidden><b>אין זיהויים שתואמים לסינון</b>שנו את הסינון כדי לראות זיהויים נוספים.</div>
+          </section>
+        </div>
+
+        <div class="settings" id="panel-settings" role="tabpanel" aria-labelledby="st-settings" hidden>
+          <div class="settings__inner">
+            <div class="scope" id="scope"></div>
+
+            <section class="ssec" aria-labelledby="h-source">
+              <h2 id="h-source">מקור השידור</h2>
+              <p class="note" id="source-note"></p>
+              <div class="field">
+                <label for="f-name">שם הסשן <span class="field__hint">(לא חובה)</span></label>
+                <input class="input" id="f-name" autocomplete="off">
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="f-channel">שם הערוץ</label>
+                  <input class="input" id="f-channel" autocomplete="off">
+                  <span class="field__error" id="e-channel" hidden></span>
+                </div>
+                <div class="field">
+                  <label for="f-url">כתובת השידור</label>
+                  <input class="input tc" id="f-url" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="h-url">
+                  <span class="field__hint" id="h-url">כתובת HTTPS ישירה לשידור HLS, בדרך כלל קובץ m3u8.</span>
+                  <span class="field__error" id="e-url" hidden></span>
+                </div>
+              </div>
+            </section>
+
+            <section class="ssec" aria-labelledby="h-literal">
+              <h2 id="h-literal">מילים וביטויים</h2>
+              <p class="note">זיהוי כשהמילים נאמרות בדיוק. אפשר להוסיף וריאציות: שמות, קיצורים והטיות.</p>
+              <ul class="rules" id="rules-literal" aria-labelledby="h-literal"></ul>
+              <div id="add-literal-slot"></div>
+              <button class="btn btn--ghost btn--small" id="btn-add-literal" type="button">הוספת מילה או ביטוי</button>
+            </section>
+
+            <section class="ssec" aria-labelledby="h-topic">
+              <h2 id="h-topic">נושאים</h2>
+              <p class="note">זיהוי דיון בנושא לפי תיאור חופשי, גם כשלא נאמרות מילים מסוימות.</p>
+              <ul class="rules" id="rules-topic" aria-labelledby="h-topic"></ul>
+              <div id="add-topic-slot"></div>
+              <button class="btn btn--ghost btn--small" id="btn-add-topic" type="button">הוספת נושא</button>
+            </section>
+
+            <section class="ssec" id="copy-sec" aria-labelledby="h-copy">
+              <h2 id="h-copy">הוספת כללים מסשן אחר</h2>
+              <p class="note">מעתיק לסשן הזה את הכללים של סשן אחר. כללים שכבר קיימים כאן לא יוכפלו.</p>
+              <div class="copy-row">
+                <select id="copy-from" aria-label="הסשן להעתקה ממנו"></select>
+                <button class="btn btn--ghost btn--small" id="btn-copy" type="button">הוספת הכללים</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<details class="sim" id="sim">
+  <summary><span class="sim__dot" aria-hidden="true"></span>לוח הדגמה</summary>
+  <div class="sim__body">
+    <p>שליטה בסימולציה לצורך ההדגמה. לא חלק מהממשק עצמו.</p>
+    <div class="sim__row">
+      <label for="sim-speed">מהירות</label>
+      <select id="sim-speed">
+        <option value="1">זמן אמת</option>
+        <option value="3" selected>פי 3</option>
+        <option value="6">פי 6</option>
+      </select>
+    </div>
+    <div class="sim__row">
+      <button class="btn btn--ghost btn--small" id="sim-drop" type="button" disabled>ניתוק קצר</button>
+      <button class="btn btn--ghost btn--small" id="sim-drop-long" type="button" disabled>ניתוק ממושך</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="sim-noaudio">זרם ללא אודיו (בהפעלה הבאה)</label>
+    <label class="chk"><input type="checkbox" id="sim-pdt">הזרם מספק זמן שידור אמין (בהפעלה הבאה)</label>
+    <div class="sim__row">
+      <button class="btn btn--ghost btn--small" id="sim-reset" type="button">טעינת כללי ההדגמה לסשן</button>
+      <button class="btn btn--ghost btn--small" id="sim-clear" type="button">מחיקת כל הסשנים</button>
+    </div>
+    <p>לבדיקת כתובת שגויה: הזינו כתובת http או כתובת פנימית כמו https://192.168.1.20/live.m3u8</p>
+  </div>
+</details>
+
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="toast-text"></span><button id="toast-action" type="button" hidden></button></div>
+<div class="sr-only" id="announcer" aria-live="polite"></div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   1. Demo content – the scenario from the spec (congestion charge)
+   ===================================================================== */
+
+const DEFAULT_TOPIC = 'תשלום על כניסת רכב לאזור עירוני עמוס';
+
+// Reason texts the (simulated) topic model returns per discussion cluster.
+const TOPIC_REASONS = {
+  A: 'הקטע עוסק בהטלת תשלום יומי על רכבים פרטיים שנכנסים למרכז העיר בגוש דן: גובה החיוב, גבייה במצלמות, הנחות לתושבים ועמדות בעד ונגד.',
+  B: 'הקטע עוסק בהצעה בירושלים לחייב נהגים שאינם תושבים בתשלום על כל כניסה לאזור העיר העתיקה.',
+  C: 'אזכור חולף: הכנסת צפויה לדון באגרה בשבוע הבא, בלי דיון בתוכן ההצעה.'
+};
+
+// Scripted broadcast. dur in ms; t = [relevance to DEFAULT_TOPIC, cluster]; interim = ASR draft before final.
+const SCRIPT = [
+  {dur:7000, text:'ערב טוב וברוכים הבאים למהדורת הערב. אלה הכותרות המרכזיות של היום.', t:[.05]},
+  {dur:8000, text:'הממשלה אישרה הבוקר את תוכנית התחבורה הלאומית לעשור הקרוב, ובה כמה צעדים שנויים במחלוקת.', t:[.3]},
+  {dur:8000, text:'הבולט שבהם הוא הטלת אגרת גודש על רכבים פרטיים שייכנסו לגוש דן בשעות העומס.', interim:'הבולט שבהם הוא הטלת אגרת גודל על רכבים', t:[.62,'A']},
+  {dur:6000, text:'איתנו באולפן הכתב הכלכלי שלנו. כמה זה בעצם הולך לעלות לנהגים?', t:[.4]},
+  {dur:9000, text:'לפי ההצעה, כל רכב שיחצה את הטבעת שסביב מרכז העיר יחויב בסכום יומי של כמה עשרות שקלים.', t:[.88,'A']},
+  {dur:8000, text:'מצלמות בכניסות יזהו את לוחית הרישוי, והחיוב יישלח לבעל הרכב בסוף כל חודש.', t:[.84,'A']},
+  {dur:7000, text:'ומה עם התושבים עצמם? הם ישלמו בכל פעם שהם נכנסים הביתה?', t:[.55,'A']},
+  {dur:8000, text:'תושבי האזור יקבלו הנחה משמעותית, ורכבים חשמליים יהיו פטורים בשלב הראשון.', t:[.8,'A']},
+  {dur:8000, text:'בעירייה מברכים על המהלך ומבטיחים שכל ההכנסות יופנו לתחבורה ציבורית.', t:[.6,'A']},
+  {dur:9000, text:'מנגד, ראשי ערים בפריפריה טוענים שמדובר במס נוסף על מי שאין לו חלופה אמיתית להגיע לעבודה.', t:[.72,'A']},
+  {dur:7000, text:'שר האוצר אמר הערב כי מס גודש הוא כלי שכבר הוכיח את עצמו בלונדון ובשטוקהולם.', t:[.66,'A']},
+  {dur:7000, text:'ובחדשות התנועה: בכביש שש נרשם הערב גודש כבד בגלל תאונה סמוך למחלף.', t:[.18]},
+  {dur:8000, text:'המשטרה ממליצה לנהגים להשתמש בדרכים חלופיות עד לפינוי הרכבים מהנתיב.', t:[.12]},
+  {dur:7000, text:'במזג האוויר: גשם צפוי לרדת הלילה באזור החוף ובצפון, עם חשש להצפות מקומיות.', t:[.02]},
+  {dur:8000, text:'בירושלים דנים בהצעה אחרת: חיוב רכבים של מי שאינם תושבים בכל כניסה לאזור העיר העתיקה.', t:[.86,'B']},
+  {dur:8000, text:'לפי ההצעה, התשלום ייגבה בשערי הכניסה, והכסף יממן הסעות מחניונים בפאתי העיר.', t:[.9,'B']},
+  {dur:6000, text:'נחזור לנושא בהמשך. ועכשיו לספורט.', t:[.1]},
+  {dur:8000, text:'ולסיום, הכנסת צפויה לדון בשבוע הבא בנושא של אגרת', t:[.45,'C']},
+  {dur:7000, text:'גודש, ויושב ראש ועדת הכלכלה כבר הודיע שיתנגד להצעה בנוסחה הנוכחית.', t:[.5,'C']},
+  {dur:6000, text:'זו הייתה מהדורת הערב. תודה שצפיתם ולילה טוב.', t:[.02]}
+];
+
+// Highlighter colours per rule: hl = mark background, deep = stripes & bars.
+const PALETTE = [
+  {hl:'#FFE14D', deep:'#B08A00'},
+  {hl:'#86DCEB', deep:'#0F8599'},
+  {hl:'#FFAFCB', deep:'#C2316B'},
+  {hl:'#BFE875', deep:'#5B8E13'},
+  {hl:'#FFBE7A', deep:'#C2620A'},
+  {hl:'#C9B8FF', deep:'#6B4FD8'}
+];
+
+const WINDOW_MS = 30000;        // topic window length (spec: 20–30 s)
+const WINDOW_STEP_MS = 15000;   // windows overlap by half
+const EVIDENCE_MIN = 0.5;       // per-sentence relevance needed to count as evidence
+const MERGE_SLACK_MS = 5000;    // topic results this close in time are merged
+const BROADCAST_LAG_MS = 6400;
+const STORE_KEY = 'tv-monitor-demo-v1';
+const DEFAULT_SOURCE = {channel:'ערוץ החדשות', url:'https://live.example-broadcast.co.il/news/master.m3u8'};  // simulated distribution delay when PROGRAM-DATE-TIME exists
+
+/* =====================================================================
+   2. Text normalisation & matching helpers
+   ===================================================================== */
+
+const QUOTES_RE = /["'״׳`]/g;
+const NIKUD_RE = /[֑-ֽֿ-ׇ]/g;
+const WORD_RE = /[\p{L}\p{N}\p{M}"'״׳]+/gu;
+
+// Removes niqqud, punctuation, quote marks and extra spaces.
+function normalize(s){
+  return s.replace(/־/g,' ').replace(NIKUD_RE,'').replace(QUOTES_RE,'')
+          .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+}
+
+// Splits into whole words and keeps character offsets for highlighting.
+function tokenize(text){
+  const out = [];
+  for (const m of text.matchAll(WORD_RE)){
+    let s = m.index, e = s + m[0].length;
+    while (s < e && /["'״׳]/.test(text[s])) s++;
+    while (e > s && /["'״׳]/.test(text[e-1])) e--;
+    const n = normalize(text.slice(s, e));
+    if (n) out.push({n, s, e});
+  }
+  return out;
+}
+
+// Rough keyword overlap, used only for topic rules the script has no scores for.
+const STOP = new Set('של על עם את או גם כל זה זו זאת הוא היא הם הן אם כי לא יש אין בין אל מן לפי כמו אבל רק עוד כבר אחרי לפני תוך מה מי איך למה כדי אשר'.split(' '));
+function wordKeys(w){
+  const keys = new Set([w.slice(0,3)]);
+  let x = w;
+  for (let i = 0; i < 2 && x.length > 3 && 'והבלמשכ'.includes(x[0]); i++){ x = x.slice(1); keys.add(x.slice(0,3)); }
+  return keys;
+}
+function topicTerms(desc){
+  return [...new Set(normalize(desc).split(' ').filter(w => w.length >= 3 && !STOP.has(w)))]
+    .map(w => ({w, keys: wordKeys(w)}));
+}
+
+/* =====================================================================
+   3. Mock backend – stands in for capture, ASR and detection services
+   ===================================================================== */
+
+class MockBackend {
+  constructor(emit){
+    this.emit = emit;
+    this.speed = 3;
+    this.noAudio = false;
+    this.rules = [];
+    this.status = 'idle';
+    this.runId = 0;
+    this.sim = 0;
+  }
+
+  now(){ return this.sim; }
+  setSpeed(x){ this.speed = x; }
+  isActive(){ return ['connecting','monitoring','reconnecting'].includes(this.status); }
+
+  setRules(rules){
+    this.rules = rules.filter(r => r.enabled).map(r => {
+      if (r.kind === 'literal'){
+        const patterns = [r.value, ...r.variations]
+          .map(text => ({text, toks: normalize(text).split(' ').filter(Boolean)}))
+          .filter(p => p.toks.length)
+          .sort((a, b) => b.toks.length - a.toks.length);   // longest pattern wins
+        return {...r, patterns};
+      }
+      return {...r, terms: topicTerms(r.value), scripted: normalize(r.value) === normalize(DEFAULT_TOPIC)};
+    });
+  }
+
+  async start(cfg){
+    this._halt();
+    const run = ++this.runId;
+    Object.assign(this, {
+      cfg, sim:0, capturePos:0, cur:null, scriptIdx:0, segSeq:0, detSeq:0, tokSeq:0,
+      tokens:[], finals:[], dets:[], nextWindowEnd:WINDOW_MS, reconnect:null, gapStart:null
+    });
+    this._status('connecting', {});
+
+    const host = new URL(cfg.url).hostname;
+    const privateHost = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    const checks = [
+      {id:'source', label:'אימות הכתובת ויעדי ההפניות',
+        ok: !privateHost, detail: privateHost ? 'היעד אינו שידור ציבורי או מאושר בהגדרות השרת.' : `${host}, ללא הפניות לא מאושרות`},
+      {id:'stream', label:'נגישות הזרם', ok:true, detail:'פלייליסט HLS תקין, 3 איכויות זמינות'},
+      {id:'audio', label:'זמינות ערוץ אודיו',
+        ok: !this.noAudio, detail: this.noAudio ? 'לא נמצא ערוץ אודיו בזרם.' : 'AAC, 48 קילוהרץ, סטריאו'}
+    ];
+    checks.forEach(c => this.emit({type:'check', id:c.id, label:c.label, state:'idle'}));
+
+    for (const c of checks){
+      this.emit({type:'check', id:c.id, label:c.label, state:'pending'});
+      await sleep(650);
+      if (run !== this.runId) return;
+      this.emit({type:'check', id:c.id, label:c.label, state:c.ok ? 'ok' : 'fail', detail:c.detail});
+      if (!c.ok){
+        const message = c.id === 'audio'
+          ? 'בזרם שבכתובת הזו אין ערוץ אודיו, ולכן אין מה לתמלל. ודאו שהכתובת מובילה לשידור עם שמע.'
+          : 'הכתובת מפנה ליעד שאינו שידור ציבורי או מאושר. הזינו כתובת שידור מאושרת.';
+        this._status('error', {short: c.id === 'audio' ? 'זרם ללא אודיו' : 'יעד לא מאושר', message});
+        return;
+      }
+    }
+    this._status('monitoring', {});
+    this.lastReal = performance.now();
+    this.timer = setInterval(() => this._tick(), 200);
+  }
+
+  stop(){
+    if (!this.isActive()) return;
+    this.runId++;
+    clearInterval(this.timer);
+    if (this.cur && this.cur.interimSent) this.emit({type:'segment-drop', id:this.cur.id});
+    this.cur = null;
+    if (this.status === 'reconnecting'){
+      this.emit({type:'gap', start:this.gapStart, end:this.sim, reason:'הניטור נעצר לפני שהחיבור חודש'});
+    }
+    this._status('stopped', {});
+  }
+
+  // Simulated network drop. long = prolonged outage with more retries.
+  disconnect(long){
+    if (this.status !== 'monitoring') return;
+    if (this.cur && this.cur.interimSent) this.emit({type:'segment-drop', id:this.cur.id});
+    this.cur = null;
+    this.tokens = [];             // no phrase matching across a gap
+    this.gapStart = this.sim;
+    this.reconnect = {attempt:0, nextAt:this.sim + 2000, delays: long ? [2,4,8,16,30,30] : [2,4,8], succeedOn: long ? 6 : 3};
+    this._status('reconnecting', this._retryInfo());
+  }
+
+  /* ---- internals ---- */
+
+  _halt(){ clearInterval(this.timer); this.timer = null; }
+  _status(status, extra){ this.status = status; this.emit({type:'status', status, ...extra}); }
+
+  _retryInfo(){
+    const r = this.reconnect;
+    return {attempt: r.attempt + 1, nextInMs: Math.max(0, r.nextAt - this.sim), downForMs: this.sim - this.gapStart};
+  }
+
+  _tick(){
+    const nowReal = performance.now();
+    const dt = (nowReal - this.lastReal) * this.speed;
+    this.lastReal = nowReal;
+    this.sim += dt;
+    if (this.status === 'monitoring') this._advanceCapture();
+    else if (this.status === 'reconnecting') this._advanceReconnect();
+    this.emit({type:'clock', sim:this.sim, gapOpen: this.status === 'reconnecting' ? this.gapStart : null});
+  }
+
+  _advanceCapture(){
+    for (;;){
+      if (!this.cur) this._beginSegment();
+      const c = this.cur;
+      if (!c.interimSent && this.sim >= c.start + c.dur * 0.5){
+        c.interimSent = true;
+        const words = c.text.split(' ');
+        const draft = c.interim || words.slice(0, Math.ceil(words.length * 0.55)).join(' ');
+        this.emit({type:'segment', seg:{id:c.id, start:c.start, end:c.end, text:draft}, final:false});
+      }
+      if (this.sim < c.end) break;
+      this._finalize(c);
+      this.capturePos = c.end;
+      this.cur = null;
+    }
+  }
+
+  _beginSegment(){
+    const item = SCRIPT[this.scriptIdx % SCRIPT.length];
+    this.scriptIdx++;
+    this.cur = {id:'s' + (++this.segSeq), start:this.capturePos, end:this.capturePos + item.dur, dur:item.dur,
+                text:item.text, interim:item.interim, t:item.t || [0], interimSent:false};
+  }
+
+  _finalize(c){
+    const seg = {id:c.id, start:c.start, end:c.end, text:c.text, score:c.t[0], cluster:c.t[1] || null};
+    this.emit({type:'segment', seg:{id:seg.id, start:seg.start, end:seg.end, text:seg.text}, final:true});
+    this.emit({type:'capture', at:seg.end});
+    this.finals.push(seg);
+    if (this.finals.length > 60) this.finals.shift();
+
+    const k0 = this.tokens.length;
+    for (const t of tokenize(seg.text)) this.tokens.push({...t, g:++this.tokSeq, seg});
+    this._matchLiteral(k0);
+    if (this.tokens.length > 400){ const cut = this.tokens.length - 200; this.tokens.splice(0, cut); }
+
+    while (seg.end >= this.nextWindowEnd){
+      this._evalWindow(this.nextWindowEnd - WINDOW_MS, this.nextWindowEnd);
+      this.nextWindowEnd += WINDOW_STEP_MS;
+    }
+  }
+
+  // Whole-word / phrase match over the continuous token stream, so a phrase
+  // split across two segments is still found. Only matches ending in the
+  // newest segment are checked, so each occurrence is reported once.
+  _matchLiteral(k0){
+    const T = this.tokens;
+    for (const r of this.rules){
+      if (r.kind !== 'literal') continue;
+      for (const p of r.patterns){
+        const L = p.toks.length;
+        for (let i = Math.max(0, k0 - L + 1); i + L <= T.length; i++){
+          if (i + L - 1 < k0) continue;
+          let ok = true;
+          for (let j = 0; j < L; j++) if (T[i + j].n !== p.toks[j]){ ok = false; break; }
+          if (ok) this._emitLiteral(r, p, T.slice(i, i + L));
+        }
+      }
+    }
+  }
+
+  _emitLiteral(r, p, toks){
+    const at = (tok, pos) => tok.seg.start + (pos / tok.seg.text.length) * (tok.seg.end - tok.seg.start);
+    const first = toks[0], last = toks[toks.length - 1];
+    const start = at(first, first.s), end = at(last, last.e);
+    // de-duplicate: same rule, overlapping time
+    if (this.dets.some(d => d.kind === 'literal' && d.ruleId === r.id && d.start < end && start < d.end)) return;
+
+    const bySeg = new Map();
+    for (const t of toks){
+      const m = bySeg.get(t.seg.id) || {seg:t.seg, s:t.s, e:t.e};
+      m.s = Math.min(m.s, t.s); m.e = Math.max(m.e, t.e);
+      bySeg.set(t.seg.id, m);
+    }
+    const parts = [...bySeg.values()];
+    const det = {
+      id:'d' + (++this.detSeq), kind:'literal', ruleId:r.id, ruleLabel:r.value,
+      channel:this.cfg.channel, url:this.cfg.url, start, end,
+      variant: p.text !== r.value ? p.text : null,
+      crossesBoundary: parts.length > 1,
+      marks: parts.map(x => ({segId:x.seg.id, s:x.s, e:x.e})),
+      quote: parts.map(x => ({segId:x.seg.id, start:x.seg.start, text:x.seg.text, marks:[[x.s, x.e]]})),
+      latency: (this.sim - end) + 1200 + Math.random() * 1600,
+      windows: 1
+    };
+    this.dets.push(det);
+    this.emit({type:'detection', det:structuredClone(det), update:false});
+  }
+
+  _scoreTopic(r, seg){
+    if (r.scripted) return {score:seg.score, reason:TOPIC_REASONS[seg.cluster] || 'הקטע עוסק בנושא שהוגדר.'};
+    const segKeys = tokenize(seg.text).map(t => wordKeys(t.n));
+    const hits = r.terms.filter(term => segKeys.some(ks => [...term.keys].some(k => ks.has(k))));
+    const score = hits.length >= 2 ? Math.min(.9, .5 + .12 * hits.length) : hits.length ? .3 : .05;
+    return {score, reason:`בתמלול מופיעים מונחים מתיאור הנושא: ${hits.map(h => h.w).join(', ')}.`};
+  }
+
+  // Rolling, overlapping windows. Matches on overlapping windows are merged.
+  _evalWindow(ws, we){
+    const segs = this.finals.filter(s => { const mid = (s.start + s.end) / 2; return mid >= ws && mid < we; });
+    if (!segs.length) return;
+    for (const r of this.rules){
+      if (r.kind !== 'topic') continue;
+      const scored = segs.map(s => ({s, ...this._scoreTopic(r, s)}));
+      const ev = scored.filter(x => x.score >= EVIDENCE_MIN);
+      if (!ev.length) continue;
+      const top = ev.reduce((a, b) => b.score > a.score ? b : a);
+      const conf = Math.min(.97, top.score + .03 * (ev.length - 1));
+      if (conf * 100 < r.threshold) continue;
+
+      const start = ev[0].s.start, end = ev[ev.length - 1].s.end;
+      const evidence = ev.map(x => ({segId:x.s.id, start:x.s.start, end:x.s.end, text:x.s.text, score:x.score}));
+      const existing = this.dets.find(d => d.kind === 'topic' && d.ruleId === r.id &&
+                                          start <= d.end + MERGE_SLACK_MS && d.start <= end + MERGE_SLACK_MS);
+      if (existing){
+        const map = new Map(existing.evidence.map(e => [e.segId, e]));
+        evidence.forEach(e => map.set(e.segId, e));
+        existing.evidence = [...map.values()].sort((a, b) => a.start - b.start);
+        existing.start = Math.min(existing.start, start);
+        existing.end = Math.max(existing.end, end);
+        if (conf > existing.confidence){ existing.confidence = conf; existing.reason = top.reason; }
+        existing.windows++;
+        existing.threshold = r.threshold;
+        existing.quote = topQuote(existing.evidence);
+        this.emit({type:'detection', det:structuredClone(existing), update:true});
+      } else {
+        const det = {
+          id:'d' + (++this.detSeq), kind:'topic', ruleId:r.id, ruleLabel:r.value,
+          channel:this.cfg.channel, url:this.cfg.url, start, end, confidence:conf, threshold:r.threshold,
+          reason:top.reason, evidence, quote:topQuote(evidence),
+          latency:(this.sim - end) + 3000 + Math.random() * 4000, windows:1
+        };
+        this.dets.push(det);
+        this.emit({type:'detection', det:structuredClone(det), update:false});
+      }
+    }
+  }
+
+  _advanceReconnect(){
+    const r = this.reconnect;
+    if (this.sim >= r.nextAt){
+      r.attempt++;
+      if (r.attempt >= r.succeedOn){
+        this.emit({type:'gap', start:this.gapStart, end:this.sim,
+                   reason: r.delays.length > 3 ? 'ניתוק ממושך מהזרם' : 'ניתוק מהזרם'});
+        this.capturePos = this.sim;
+        this.reconnect = null;
+        this._status('monitoring', {resumed:true});
+        return;
+      }
+      r.nextAt = this.sim + r.delays[Math.min(r.attempt, r.delays.length - 1)] * 1000;
+    }
+    this._status('reconnecting', this._retryInfo());
+  }
+}
+
+function topQuote(evidence){
+  return [...evidence].sort((a, b) => b.score - a.score).slice(0, 2)
+    .sort((a, b) => a.start - b.start)
+    .map(e => ({segId:e.segId, start:e.start, text:e.text, marks:[]}));
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+
+/* =====================================================================
+   4. UI
+   ===================================================================== */
+
+const STORE_SESSIONS = 'tv-monitor-demo-sessions-v1';
+const MAX_SESSIONS = 20;
+const JSON_SCHEMA = 'tv-monitor/session@1';
+const STATUS_LABEL = {idle:'לא פעיל', connecting:'מתחבר', monitoring:'מנטר', reconnecting:'מתחבר מחדש', stopped:'הופסק', error:'שגיאה'};
+
+const $ = id => document.getElementById(id);
+function h(tag, attrs, ...kids){
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)){
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') for (const [p, val] of Object.entries(v)) el.style.setProperty(p, val);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+const pad = n => String(n).padStart(2, '0');
+function hms(ms){
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+function fmtDate(ms){ const d = new Date(ms); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function stamp(ms){ const d = new Date(ms); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`; }
+function setText(el, text){ if (el.textContent !== text) el.textContent = text; }
+function shortLabel(s, n = 40){ return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function detLabel(n){ return n === 0 ? 'אין זיהויים' : n === 1 ? 'זיהוי אחד' : `${n} זיהויים`; }
+function download(name, text, type){
+  const url = URL.createObjectURL(new Blob([text], {type}));
+  const a = h('a', {href:url, download:name});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+// Session time: capture time, or broadcast time when the stream provided a reliable one.
+function wallOf(s, off){ return s.t0 + off - (s.broadcast ? BROADCAST_LAG_MS : 0); }
+function clockOf(s, off){ const d = new Date(wallOf(s, off)); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+function isoOf(s, off){ return new Date(wallOf(s, off)).toISOString(); }
+function gapMs(s){ return s.gaps.reduce((a, g) => a + (g.end - g.start), 0) + (s.openGap != null ? s.sim - s.openGap : 0); }
+function coverageOf(s){ return s.sim > 0 ? 100 * (s.sim - gapMs(s)) / s.sim : 100; }
+
+// Keyword search: ignores niqqud, punctuation and case; matches inside words too.
+const SEARCH_SKIP_RE = /[֑-ֽֿ-ׇ"'״׳`]/;
+const SEARCH_WORD_RE = /[\p{L}\p{N}]/u;
+function foldWithMap(text){
+  let norm = '', space = true;
+  const map = [];
+  for (let i = 0; i < text.length; i++){
+    const ch = text[i];
+    if (SEARCH_SKIP_RE.test(ch)) continue;
+    if (!SEARCH_WORD_RE.test(ch)){ if (!space){ norm += ' '; map.push(i); space = true; } continue; }
+    norm += ch.toLowerCase(); map.push(i); space = false;
+  }
+  return {norm, map};
+}
+const foldQuery = q => foldWithMap(q).norm.trim();
+function findHits(text, qn){
+  if (!qn) return [];
+  const {norm, map} = foldWithMap(text);
+  const out = [];
+  for (let i = norm.indexOf(qn); i !== -1; i = norm.indexOf(qn, i + qn.length)){
+    out.push({s:map[i], e:map[i + qn.length - 1] + 1});
+  }
+  return out;
+}
+
+const activeRules = s => s.rules.filter(r => !r.removed);
+const ruleColor = r => PALETTE[r.colorIndex] || PALETTE[0];
+const SESSION_BADGE = {draft:['טיוטה', 'badge--draft'], connecting:['מתחבר', 'badge--connecting'], live:['חי', 'badge--live'], ended:['הסתיים', 'badge--ended']};
+
+const ui = {
+  status:'idle',
+  sessions:[], selectedId:null, liveId:null, connectingId:null,
+  doms:new Map(), refs:new Map(), hitCounts:new Map(), tabs:new Map(),
+  editing:null, adding:null,
+  filter:{kind:'all', rule:'all'}, expanded:new Set(), unseen:0,
+  search:{q:'', qn:'', hits:[], cur:-1},
+
+  sel(){ return this.sessions.find(s => s.id === this.selectedId) || null; },
+  live(){ return this.sessions.find(s => s.id === this.liveId) || null; },
+  byId(id){ return this.sessions.find(s => s.id === id) || null; },
+  isSel(s){ return !!s && s.id === this.selectedId; },
+  stateOf(s){ return s.id === this.connectingId ? 'connecting' : s.status; },
+  editable(s){ return s.status === 'draft' || s.status === 'live'; },
+  titleOf(s){ return (s.name || '').trim() || `${s.channel || 'סשן ללא ערוץ'}, ${fmtDate(s.t0 || s.createdAt)}`; },
+  timeEl(s, off, cls){ return h('time', {class:'tc ' + (cls || '')}, clockOf(s, off)); },
+  rangeEl(s, a, b, cls){ return h('time', {class:'tc ' + (cls || '')}, `${clockOf(s, a)}–${clockOf(s, b)}`); },
+
+  /* ---------- event entry point ---------- */
+  handle(evt){
+    if (evt.type === 'status') return this.onStatus(evt);
+    if (evt.type === 'check') return this.onCheck(evt);
+    const s = this.live();
+    if (!s) return;
+    switch (evt.type){
+      case 'segment': this.onSegment(s, evt.seg, evt.final); break;
+      case 'segment-drop': this.onSegmentDrop(s, evt.id); break;
+      case 'gap': this.onGap(s, evt); break;
+      case 'detection': this.onDetection(s, evt.det); break;
+      case 'capture': s.lastCapture = evt.at; if (this.isSel(s)) this.updateClock(); break;
+      case 'clock':
+        s.sim = evt.sim; s.openGap = evt.gapOpen;
+        if (this.isSel(s)){ this.updateMeters(); this.renderTape(); }
+        this.updateSessionItem(s);
+        break;
+    }
+  },
+
+  /* ---------- status ---------- */
+  onStatus(evt){
+    const prev = this.status;
+    this.status = evt.status;
+    const s = this.byId(this.liveId || this.connectingId);
+
+    if (s && evt.status === 'monitoring' && prev === 'connecting'){
+      s.status = 'live'; s.t0 = Date.now();
+      this.liveId = s.id; this.connectingId = null;
+      this.setChecksSummary(s, 'החיבור תקין: הזרם נגיש ויש ערוץ אודיו', false);
+      this.persistNow();
+      if (this.isSel(s)){ this.selectionChrome(); this.renderSettings(); this.setAutoscroll(true); }
+    }
+    if (s && evt.status === 'error' && prev === 'connecting'){
+      this.connectingId = null;
+      this.setChecksSummary(s, 'בדיקת החיבור נכשלה', true);
+    }
+    if (s && evt.status === 'stopped'){
+      if (s.id === this.connectingId){
+        this.connectingId = null;
+        s.strip = null;
+      } else if (s.status === 'live'){
+        s.status = 'ended'; s.endedAt = Date.now(); s.openGap = null;
+        s.rules.forEach(r => { delete r.updatedAt; });
+        this.liveId = null;
+        this.persistNow();
+        if (this.isSel(s)){ this.selectionChrome(); this.renderSettings(); this.setAutoscroll(false); }
+      }
+    }
+
+    $('tally').dataset.status = evt.status;
+    setText($('tally-label'), STATUS_LABEL[evt.status]);
+    document.body.classList.toggle('is-live', evt.status === 'monitoring');
+    let detail = '';
+    if (evt.status === 'connecting') detail = 'בודק את הזרם';
+    if (evt.status === 'monitoring') detail = s ? this.titleOf(s) : '';
+    if (evt.status === 'reconnecting') detail = `ניסיון ${evt.attempt}, בעוד ${Math.ceil(evt.nextInMs / 1000)} שניות`;
+    if (evt.status === 'stopped') detail = 'הסשן נשמר';
+    if (evt.status === 'error') detail = evt.short || '';
+    setText($('tally-detail'), detail);
+    $('sim-drop').disabled = $('sim-drop-long').disabled = evt.status !== 'monitoring';
+
+    if (s){
+      if (evt.status === 'error') this.setMsg(s, 'error', 'לא ניתן להתחיל ניטור', evt.message);
+      else if (evt.status === 'reconnecting'){
+        if (evt.downForMs > 45000) this.setMsg(s, 'warn', 'ניתוק ממושך',
+          'אין קליטה כבר יותר מ־45 שניות. המערכת ממשיכה לנסות להתחבר, והזמן הזה יסומן כפער בכיסוי.');
+        else this.setMsg(s, 'warn', 'החיבור לזרם נותק', 'המערכת מנסה להתחבר מחדש, עם המתנה שמתארכת בין ניסיון לניסיון.');
+      }
+      else if (evt.status === 'stopped' && s.status === 'ended') this.setMsg(s, 'info', 'הניטור הופסק', 'הסשן נשמר עם התמלול והזיהויים. כדי לנטר שוב עם אותם כללים, שכפלו אותו לסשן חדש.');
+      else if (evt.status === 'monitoring' && evt.resumed){ this.setMsg(s, null); this.toast('החיבור חודש והניטור ממשיך. הפער סומן בתמלול ובציר.'); }
+      else if (evt.status === 'monitoring') this.setMsg(s, null);
+    }
+    if (evt.status !== 'reconnecting' || prev !== 'reconnecting'){
+      this.renderSessions();
+      this.renderHead();
+    }
+    this.renderStrip();
+  },
+
+  /* ---------- status strip (checks & messages, per session) ---------- */
+  strip(s){ return s.strip || (s.strip = {checks:[], summary:'', open:true, msg:null}); },
+  setChecksSummary(s, text, open){ const st = this.strip(s); st.summary = text; st.open = open; this.renderStrip(); },
+  setMsg(s, kind, title, text){ this.strip(s).msg = kind ? {kind, title, text} : null; this.renderStrip(); },
+
+  onCheck(evt){
+    const s = this.byId(this.connectingId);
+    if (!s) return;
+    const st = this.strip(s);
+    const c = st.checks.find(x => x.id === evt.id);
+    const detail = evt.detail || (evt.state === 'pending' ? 'בודק…' : evt.state === 'idle' ? 'ממתין' : '');
+    if (c) Object.assign(c, {state:evt.state, detail}); else st.checks.push({id:evt.id, label:evt.label, state:evt.state, detail});
+    this.renderStrip();
+  },
+
+  renderStrip(){
+    const s = this.sel(), box = $('strip');
+    const st = s && s.strip;
+    const key = st ? JSON.stringify(st) : '';
+    if (box.dataset.key === key) return;    // unchanged: avoid re-announcing
+    box.dataset.key = key;
+    if (!st){ box.replaceChildren(); return; }
+    const kids = [];
+    if (st.checks.length){
+      const det = h('details', {class:'checks-wrap', open:st.open},
+        h('summary', null, st.summary || 'בודק את החיבור'),
+        h('ol', {class:'checks'}, st.checks.map(c => h('li', {class:'check', 'data-state':c.state},
+          h('span', {class:'check__mark', 'aria-hidden':'true'}), h('span', null, c.label), h('span', {class:'check__detail'}, c.detail)))));
+      det.addEventListener('toggle', () => { if (!det.isConnected) return; st.open = det.open; box.dataset.key = JSON.stringify(st); });
+      kids.push(det);
+    }
+    if (st.msg) kids.push(h('div', {class:'msg msg--' + st.msg.kind, role:st.msg.kind === 'error' ? 'alert' : 'status'}, h('b', null, st.msg.title), st.msg.text));
+    box.replaceChildren(...kids);
+  },
+
+  /* ---------- sessions ---------- */
+  latestWithRules(){
+    return [...this.sessions].sort((a, b) => (b.t0 || b.createdAt) - (a.t0 || a.createdAt)).find(s => activeRules(s).length) || null;
+  },
+
+  newSession(from){
+    const base = from || this.latestWithRules();
+    const s = {
+      id:'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4),
+      name:'', channel:base ? base.channel : DEFAULT_SOURCE.channel, url:base ? base.url : DEFAULT_SOURCE.url,
+      createdAt:Date.now(), t0:null, broadcast:false, status:'draft', interrupted:false, endedAt:null,
+      sim:0, lastCapture:null, openGap:null, rules:[], ruleSeq:0,
+      copiedFrom:null, segs:{}, timeline:[], gaps:[], dets:{}, detOrder:[]
+    };
+    if (base){
+      activeRules(base).forEach(r => this.addRule(s, {kind:r.kind, value:r.value, variations:[...r.variations],
+                                                      threshold:r.threshold, enabled:r.enabled, colorIndex:r.colorIndex}));
+      s.copiedFrom = this.titleOf(base);
+    } else {
+      this.loadDemoRules(s);
+      s.copiedFrom = 'כללי ההדגמה';
+    }
+    this.sessions.unshift(s);
+    this.trimSessions();
+    this.renderSessions();
+    this.select(s.id, 'settings');
+    this.persistNow();
+    setTimeout(() => $('f-name').focus(), 0);
+    return s;
+  },
+
+  trimSessions(){
+    while (this.sessions.length > MAX_SESSIONS){
+      const victim = [...this.sessions].filter(x => x.id !== this.liveId && x.id !== this.connectingId && x.id !== this.selectedId)
+        .sort((a, b) => (a.t0 || a.createdAt) - (b.t0 || b.createdAt))[0];
+      if (!victim) break;
+      this.sessions = this.sessions.filter(x => x !== victim);
+      this.doms.delete(victim.id);
+    }
+  },
+
+  loadDemoRules(s){
+    s.rules = []; s.ruleSeq = 0;
+    this.addRule(s, {kind:'literal', value:'אגרת גודש', variations:['אגרות גודש', 'אגרת הגודש', 'מס גודש']});
+    this.addRule(s, {kind:'topic', value:DEFAULT_TOPIC, threshold:70});
+  },
+
+  reviveSession(s){
+    s.rules = s.rules || []; s.ruleSeq = s.ruleSeq || s.rules.length;
+    s.rules.forEach((r, i) => { if (!Number.isInteger(r.colorIndex)) r.colorIndex = i % PALETTE.length; delete r.updatedAt; });
+    if (s.status === 'live' || s.status === 'connecting'){
+      s.status = s.t0 ? 'ended' : 'draft';
+      if (s.t0){
+        s.interrupted = true; s.endedAt = s.endedAt || s.t0 + s.sim;
+        s.timeline.push({t:'note', at:s.sim, text:'הסשן נקטע כשהדף נסגר או רוענן.'});
+      }
+    }
+    s.strip = null; s.openGap = null;
+    for (const [id, e] of Object.entries(s.segs)) if (!e.final) delete s.segs[id];
+    s.timeline = s.timeline.filter(x => x.t !== 'seg' || s.segs[x.id]);
+    return s;
+  },
+
+  // Each session keeps its own DOM, built on first view and kept up to date while live.
+  domOf(s){
+    let d = this.doms.get(s.id);
+    if (d) return d;
+    d = {tr:h('div', {class:'session-tr'}), dets:h('ol', {class:'dets'}), rows:new Map(), cards:new Map(), tape:new Map(),
+         autoscroll:s.status === 'live', scroll:0};
+    this.doms.set(s.id, d);
+    for (const item of s.timeline){
+      if (item.t === 'seg'){ const e = s.segs[item.id]; if (e) d.tr.append(this.segRow(s, d, e)); }
+      else if (item.t === 'gap') d.tr.append(this.gapRow(s, item));
+      else if (item.t === 'note') d.tr.append(this.noteEl(item.text));
+    }
+    for (const id of s.detOrder){
+      const card = this.detCard(s, s.dets[id]);
+      d.cards.set(id, card);
+      d.dets.prepend(card);
+    }
+    return d;
+  },
+
+  select(id, tab){
+    const prev = this.sel();
+    if (prev && this.doms.has(prev.id)) this.doms.get(prev.id).scroll = $('transcript').scrollTop;
+    this.selectedId = id;
+    this.editing = null; this.adding = null;
+    this.clearUnseen();
+    const s = this.sel();
+    $('welcome').hidden = !!s;
+    $('sview').hidden = !s;
+    if (!s){
+      $('welcome-text').textContent = this.sessions.length
+        ? 'בחרו סשן מהרשימה כדי לראות את התמלול, הזיהויים והכללים שלו, או צרו סשן חדש.'
+        : 'צרו סשן חדש כדי להגדיר ערוץ וכללי ניטור, ואז התחילו ניטור.';
+      $('transcript').replaceChildren(); $('dets-host').replaceChildren(); $('tape-dets').replaceChildren();
+    } else {
+      const d = this.domOf(s);
+      $('transcript').replaceChildren(d.tr);
+      $('dets-host').replaceChildren(d.dets);
+      $('tape-dets').replaceChildren(...d.tape.values());
+    }
+    for (const [sid, r] of this.refs){
+      r.li.classList.toggle('is-selected', sid === id);
+      if (sid === id) r.main.setAttribute('aria-current', 'true'); else r.main.removeAttribute('aria-current');
+    }
+    this.updateMeters(); this.renderTape(); this.updateClock();
+    if (!s) return;
+    this.syncRuleFilter();
+    this.runSearch(false);
+    this.selectionChrome();
+    this.applyFilters();
+    this.renderHead();
+    this.renderStrip();
+    this.renderSettings();
+    this.selectTab(tab || this.tabs.get(s.id) || (s.status === 'draft' ? 'settings' : 'watch'));
+    const d = this.domOf(s);
+    this.setAutoscroll(d.autoscroll);
+    if (!d.autoscroll) $('transcript').scrollTop = d.scroll;
+  },
+
+  selectTab(which){
+    const s = this.sel();
+    if (s) this.tabs.set(s.id, which);
+    for (const [tab, panel, name] of [['st-watch', 'panel-watch', 'watch'], ['st-settings', 'panel-settings', 'settings']]){
+      const on = name === which;
+      $(tab).setAttribute('aria-selected', String(on));
+      $(tab).tabIndex = on ? 0 : -1;
+      $(panel).hidden = !on;
+    }
+    if (which === 'watch') this.stickToLive();
+  },
+
+  selectionChrome(){
+    const s = this.sel();
+    if (!s) return;
+    const empty = $('transcript-empty');
+    $('btn-json').disabled = s.status === 'draft';
+    setText($('tape-caption'), this.titleOf(s));
+    const hasSegs = s.timeline.some(x => x.t === 'seg');
+    if (!hasSegs){
+      empty.innerHTML = s.status === 'draft'
+        ? '<b>הסשן עוד לא התחיל</b>בדקו את המקור והכללים בלשונית "מקור וכללים", ואז לחצו על "התחלת ניטור".'
+        : s.status === 'live' ? '<b>ממתין למקטע הראשון</b>התמלול יתחיל להופיע בעוד כמה שניות.'
+        : '<b>אין תמלול בסשן הזה</b>הסשן הסתיים לפני שנקלט מקטע.';
+    }
+    this.showEmpty(!hasSegs);
+  },
+
+  showEmpty(on){ $('transcript-empty').hidden = !on; $('transcript').hidden = on; },
+
+  renderHead(){
+    const s = this.sel();
+    if (!s) return;
+    const state = this.stateOf(s);
+    const [label, cls] = s.interrupted ? ['נקטע', 'badge--ended'] : SESSION_BADGE[state];
+    setText($('s-title'), this.titleOf(s));
+    $('s-badge').className = 'badge ' + cls;
+    setText($('s-badge'), label);
+    setText($('s-channel'), s.channel || 'לא הוגדר ערוץ');
+    setText($('s-url'), s.url || '');
+    const other = this.byId(this.liveId || this.connectingId);
+    const blocked = s.status === 'draft' && other && other.id !== s.id;
+    $('btn-start').hidden = s.status !== 'draft';
+    $('btn-start').disabled = !!blocked || state === 'connecting';
+    setText($('btn-start-label'), state === 'connecting' ? 'מתחבר…' : 'התחלת ניטור');
+    $('btn-stop').hidden = !(state === 'live' || state === 'connecting');
+    $('btn-dup').hidden = s.status !== 'ended';
+    $('s-hint').hidden = !blocked;
+    if (blocked) setText($('s-hint'), `הסשן "${this.titleOf(other)}" מנטר כרגע. ערוץ אחד מנוטר בכל פעם.`);
+    $('st-rules-count').textContent = `(${activeRules(s).length})`;
+  },
+
+  renderSessions(){
+    const order = s => (s.id === this.liveId || s.id === this.connectingId) ? Infinity : (s.t0 || s.createdAt);
+    const ordered = [...this.sessions].sort((a, b) => order(b) - order(a));
+    this.refs.clear();
+    $('sessions').replaceChildren(...ordered.map(s => this.sessionItem(s)));
+    $('sessions-empty').hidden = this.sessions.length > 0;
+    $('sessions-count').textContent = this.sessions.length ? `(${this.sessions.length})` : '';
+  },
+
+  sessionItem(s){
+    const state = this.stateOf(s), selected = s.id === this.selectedId;
+    const [label, cls] = s.interrupted ? ['נקטע', 'badge--ended'] : SESSION_BADGE[state];
+    const name = h('span', {class:'session__name'}, this.titleOf(s));
+    const dur = h('span', {class:'tc'}, hms(s.sim));
+    const dets = h('span', null, detLabel(s.detOrder.length));
+    const rulesN = activeRules(s).length;
+    const hits = h('span', {class:'session__hits'});
+    const meta = s.status === 'draft'
+      ? h('span', {class:'session__meta'}, h('span', null, s.channel || 'לא הוגדר ערוץ'), h('span', null, rulesN === 1 ? 'כלל אחד' : `${rulesN} כללים`))
+      : h('span', {class:'session__meta'}, h('span', null, fmtDate(s.t0)), dur, dets);
+    const main = h('button', {class:'session__main', type:'button', 'aria-current':selected ? 'true' : null, onclick:() => this.select(s.id)},
+      h('span', {class:'session__top'}, name, h('span', {class:'badge ' + cls}, label)), meta, hits);
+    const deletable = s.id !== this.liveId && s.id !== this.connectingId;
+    const li = h('li', {class:'session' + (selected ? ' is-selected' : '')}, main,
+      deletable && h('button', {class:'textbtn textbtn--danger session__del', type:'button',
+                                'aria-label':`מחיקת הסשן ${this.titleOf(s)}`, onclick:() => this.deleteSession(s.id)}, 'מחיקה'));
+    this.refs.set(s.id, {li, main, name, dur, dets, hits});
+    this.fillHits(s);
+    return li;
+  },
+
+  updateSessionItem(s){
+    const r = this.refs.get(s.id);
+    if (!r) return;
+    setText(r.name, this.titleOf(s));
+    if (s.status !== 'draft'){ setText(r.dur, hms(s.sim)); setText(r.dets, detLabel(s.detOrder.length)); }
+    this.fillHits(s);
+  },
+
+  fillHits(s){
+    const r = this.refs.get(s.id);
+    if (!r) return;
+    const n = s.status === 'draft' ? null : this.hitCounts.get(s.id);
+    r.hits.hidden = n == null;
+    if (n != null) setText(r.hits, n === 0 ? 'אין תוצאות לחיפוש' : n === 1 ? 'תוצאה אחת לחיפוש' : `${n} תוצאות לחיפוש`);
+  },
+
+  deleteSession(id){
+    const idx = this.sessions.findIndex(x => x.id === id);
+    if (idx < 0 || id === this.liveId || id === this.connectingId) return;
+    const [s] = this.sessions.splice(idx, 1);
+    this.doms.delete(id); this.hitCounts.delete(id);
+    this.renderSessions();
+    if (this.selectedId === id){ const next = this.live() || this.sessions[0]; this.select(next ? next.id : null); }
+    this.persistNow();
+    this.toast(`הסשן ${this.titleOf(s)} נמחק.`, 'ביטול', () => {
+      this.sessions.splice(Math.min(idx, this.sessions.length), 0, s);
+      this.renderSessions(); this.select(s.id); this.persistNow();
+      this.toast('הסשן שוחזר.');
+    });
+  },
+
+  persistSoon(){
+    if (this._saveTimer) return;
+    this._saveTimer = setTimeout(() => this.persistNow(), 3000);
+  },
+  persistNow(){
+    clearTimeout(this._saveTimer); this._saveTimer = null;
+    let list = [...this.sessions].sort((a, b) => (b.t0 || b.createdAt) - (a.t0 || a.createdAt));
+    while (list.length){
+      try { localStorage.setItem(STORE_SESSIONS, JSON.stringify(list, (k, v) => k === 'strip' ? undefined : v)); return; }
+      catch { list = list.slice(0, -1); }   // storage full: keep the newest sessions
+    }
+    try { localStorage.removeItem(STORE_SESSIONS); } catch { /* storage unavailable */ }
+  },
+  loadSessions(){
+    try { const arr = JSON.parse(localStorage.getItem(STORE_SESSIONS) || '[]'); return Array.isArray(arr) ? arr : []; }
+    catch { return []; }
+  },
+
+  /* ---------- transcript ---------- */
+  segRow(s, d, e){
+    const row = h('div', {class:'seg', 'data-seg':e.seg.id},
+      this.timeEl(s, e.seg.start, 'seg__tc'),
+      h('p', {class:'seg__text'}));
+    d.rows.set(e.seg.id, row);
+    this.decorateRow(row, e);
+    this.renderSegText(s, row, e);
+    return row;
+  },
+
+  decorateRow(row, e){
+    row.classList.toggle('seg--interim', !e.final);
+    if (e.ev){
+      row.classList.add('seg--evidence');
+      row.style.setProperty('--ev', e.ev.deep);
+      row.style.setProperty('--ev-bg', e.ev.hl + '33');
+      row.dataset.det = e.ev.detId;
+      row.title = `ראיה לזיהוי נושאי: ${e.ev.label}`;
+    } else {
+      row.title = e.final ? `מקטע ${e.seg.id.slice(1)}, ${((e.seg.end - e.seg.start) / 1000).toFixed(1)} שניות` : 'תמלול ביניים, יוחלף בתמלול הסופי';
+    }
+  },
+
+  renderSegText(s, row, e){
+    const ranges = e.marks.map(m => ({...m, k:'det'}));
+    const st = this.search;
+    if (st.qn && this.isSel(s)){
+      const cur = st.hits[st.cur];
+      for (const hit of st.hits) if (hit.segId === e.seg.id) ranges.push({s:hit.s, e:hit.e, k:'q', current:hit === cur});
+    }
+    const p = row.querySelector('.seg__text');
+    p.replaceChildren(...this.markedText(e.seg.text, ranges));
+    if (!e.final) p.append(h('span', {class:'seg__state'}, 'ביניים'));
+  },
+
+  // Splits text at every range boundary; detection marks wrap search marks.
+  markedText(text, ranges){
+    if (!ranges.length) return [text];
+    const cuts = new Set([0, text.length]);
+    ranges.forEach(r => { cuts.add(r.s); cuts.add(r.e); });
+    const pts = [...cuts].filter(x => x >= 0 && x <= text.length).sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++){
+      const a = pts[i], b = pts[i + 1];
+      const piece = text.slice(a, b);
+      const det = ranges.find(r => r.k === 'det' && r.s <= a && r.e >= b);
+      const q = ranges.find(r => r.k === 'q' && r.s <= a && r.e >= b);
+      let node = piece;
+      if (q) node = h('mark', {class:'q' + (q.current ? ' is-current' : '')}, piece);
+      if (det) node = h('mark', {class:'hl', style:{'--hl':det.color}, 'data-det':det.detId || null,
+                                 title:det.label ? `זיהוי מילולי: ${det.label}` : null}, node);
+      out.push(node);
+    }
+    return out;
+  },
+
+  onSegment(s, seg, final){
+    const d = this.doms.get(s.id);
+    let e = s.segs[seg.id];
+    if (!e){
+      e = {seg, final, marks:[]};
+      s.segs[seg.id] = e;
+      s.timeline.push({t:'seg', id:seg.id});
+      if (d) d.tr.append(this.segRow(s, d, e));
+    } else { e.seg = seg; e.final = final; }
+    if (this.isSel(s)) this.refreshSegHits(s, e);
+    if (d){ const row = d.rows.get(seg.id); this.decorateRow(row, e); this.renderSegText(s, row, e); }
+    if (this.isSel(s)){ if (!$('transcript-empty').hidden) this.showEmpty(false); this.stickToLive(); }
+    if (final){
+      if (this.search.qn) this.hitCounts.set(s.id, this.countHits(s));
+      this.updateSessionItem(s);
+      this.persistSoon();
+    }
+  },
+
+  onSegmentDrop(s, id){
+    delete s.segs[id];
+    s.timeline = s.timeline.filter(x => !(x.t === 'seg' && x.id === id));
+    const d = this.doms.get(s.id);
+    if (d){ d.rows.get(id)?.remove(); d.rows.delete(id); }
+    if (this.isSel(s)){ this.search.hits = this.search.hits.filter(x => x.segId !== id); this.updateSearchCount(); }
+  },
+
+  onGap(s, g){
+    const item = {t:'gap', start:g.start, end:g.end, reason:g.reason};
+    s.gaps.push({start:g.start, end:g.end, reason:g.reason});
+    s.timeline.push(item);
+    const d = this.doms.get(s.id);
+    if (d) d.tr.append(this.gapRow(s, item));
+    if (this.isSel(s)){ this.renderTape(); this.stickToLive(); }
+    this.persistSoon();
+  },
+
+  gapRow(s, g){
+    return h('div', {class:'gap-row', role:'note'},
+      h('b', null, 'פער בכיסוי'),
+      this.rangeEl(s, g.start, g.end),
+      h('span', null, `${Math.round((g.end - g.start) / 1000)} שניות לא נקלטו. ${g.reason}.`));
+  },
+
+  noteEl(text){ return h('div', {class:'note-row'}, h('span', null, text)); },
+
+  addNote(s, text){
+    s.timeline.push({t:'note', at:s.sim, text});
+    const d = this.doms.get(s.id);
+    if (d) d.tr.append(this.noteEl(text));
+    if (this.isSel(s)) this.stickToLive();
+  },
+
+  stickToLive(){
+    const s = this.sel(), d = s && this.doms.get(s.id);
+    if (d && d.autoscroll){ const t = $('transcript'); t.scrollTop = t.scrollHeight; }
+  },
+
+  setAutoscroll(on){
+    const s = this.sel(), d = s && this.doms.get(s.id);
+    if (d) d.autoscroll = on;
+    $('t-autoscroll').checked = on;
+    $('btn-jump').hidden = on || !s || s.id !== this.liveId;
+    if (on) this.stickToLive();
+  },
+
+  /* ---------- keyword search ---------- */
+  runSearch(jump){
+    const st = this.search;
+    st.qn = foldQuery(st.q);
+    st.hits = []; st.cur = -1;
+    const s = this.sel();
+    if (s && st.qn){
+      for (const item of s.timeline){
+        if (item.t !== 'seg') continue;
+        const e = s.segs[item.id];
+        if (e) findHits(e.seg.text, st.qn).forEach(x => st.hits.push({segId:e.seg.id, s:x.s, e:x.e}));
+      }
+    }
+    if (s){
+      const d = this.domOf(s);
+      for (const [id, row] of d.rows){ const e = s.segs[id]; if (e) this.renderSegText(s, row, e); }
+    }
+    this.hitCounts.clear();
+    if (st.qn) this.sessions.forEach(x => this.hitCounts.set(x.id, this.countHits(x)));
+    this.sessions.forEach(x => this.fillHits(x));
+    this.updateSearchCount();
+    if (jump && st.hits.length) this.gotoHit(0);
+  },
+
+  countHits(s){
+    let n = 0;
+    for (const e of Object.values(s.segs)) if (e.final) n += findHits(e.seg.text, this.search.qn).length;
+    return n;
+  },
+
+  refreshSegHits(s, e){
+    const st = this.search;
+    if (!st.qn) return;
+    const cur = st.hits[st.cur];
+    st.hits = st.hits.filter(x => x.segId !== e.seg.id);
+    findHits(e.seg.text, st.qn).forEach(x => st.hits.push({segId:e.seg.id, s:x.s, e:x.e}));
+    st.cur = cur ? st.hits.indexOf(cur) : -1;
+    this.updateSearchCount();
+  },
+
+  gotoHit(i){
+    const st = this.search, s = this.sel();
+    if (!s || !st.hits.length) return;
+    const before = st.hits[st.cur];
+    st.cur = (i + st.hits.length) % st.hits.length;
+    const d = this.domOf(s);
+    for (const id of new Set([before && before.segId, st.hits[st.cur].segId])){
+      if (!id) continue;
+      const row = d.rows.get(id), e = s.segs[id];
+      if (row && e) this.renderSegText(s, row, e);
+    }
+    this.selectTab('watch');
+    this.setAutoscroll(false);
+    const row = d.rows.get(st.hits[st.cur].segId);
+    (row.querySelector('mark.q.is-current') || row).scrollIntoView({block:'center'});
+    this.updateSearchCount();
+  },
+
+  updateSearchCount(){
+    const st = this.search, n = st.hits.length;
+    $('q-count').textContent = !st.qn ? '' : !n ? 'אין תוצאות' : st.cur < 0 ? (n === 1 ? 'תוצאה אחת' : `${n} תוצאות`) : `${st.cur + 1} מתוך ${n}`;
+    $('q-prev').disabled = $('q-next').disabled = !n;
+  },
+
+  /* ---------- detections ---------- */
+  onDetection(s, det){
+    const prev = s.dets[det.id];
+    const rule = s.rules.find(r => r.id === det.ruleId);
+    det.color = prev ? prev.color : (rule ? ruleColor(rule) : PALETTE[0]);
+    s.dets[det.id] = det;
+    if (!prev) s.detOrder.push(det.id);
+    const d = this.doms.get(s.id);
+
+    if (det.kind === 'literal'){
+      for (const m of det.marks){
+        const e = s.segs[m.segId];
+        if (!e) continue;
+        e.marks.push({s:m.s, e:m.e, color:det.color.hl, detId:det.id, label:det.ruleLabel});
+        const row = d && d.rows.get(m.segId);
+        if (row) this.renderSegText(s, row, e);
+      }
+    } else {
+      for (const ev of det.evidence){
+        const e = s.segs[ev.segId];
+        if (!e) continue;
+        e.ev = {deep:det.color.deep, hl:det.color.hl, detId:det.id, label:det.ruleLabel};
+        const row = d && d.rows.get(ev.segId);
+        if (row) this.decorateRow(row, e);
+      }
+    }
+
+    if (d){
+      const card = this.detCard(s, det);
+      const old = d.cards.get(det.id);
+      if (old) old.replaceWith(card); else d.dets.prepend(card);
+      d.cards.set(det.id, card);
+      card.classList.add('is-new');
+    }
+
+    if (this.isSel(s)){
+      if (!prev){
+        if ($('pane-dets').scrollTop > 60){
+          this.unseen++;
+          const pill = $('btn-new-dets');
+          pill.hidden = false;
+          pill.textContent = this.unseen === 1 ? 'הצגת זיהוי חדש' : `הצגת ${this.unseen} זיהויים חדשים`;
+        }
+        $('announcer').textContent = `זיהוי ${det.kind === 'literal' ? 'מילולי' : 'נושאי'} חדש: ${det.ruleLabel}, ${clockOf(s, det.start)}`;
+      }
+      this.syncRuleFilter();
+      this.applyFilters();
+      this.updateMeters();
+      this.renderTape();
+    }
+    this.updateSessionItem(s);
+    this.persistSoon();
+  },
+
+  detCard(s, det){
+    const isTopic = det.kind === 'topic';
+    const pct = isTopic ? Math.round(det.confidence * 100) : 0;
+    const key = `${s.id}:${det.id}`;
+    const open = this.expanded.has(key);
+    const moreId = `${s.id}-more-${det.id}`;
+    const facts = [
+      ['ערוץ', det.channel],
+      ['סוג זיהוי', isTopic ? 'נושאי' : 'מילולי'],
+      ['כלל', det.ruleLabel],
+      ['התחלה וסיום', this.rangeEl(s, det.start, det.end)],
+      ['היסט מתחילת הקליטה', h('span', {class:'tc'}, hms(det.start))],
+      ['הוצג אחרי', `${Math.max(1, Math.round(det.latency / 1000))} שניות מהקליטה`]
+    ];
+    if (det.variant) facts.push(['וריאציה שזוהתה', det.variant]);
+    if (det.crossesBoundary) facts.push(['גבול מקטע', 'הביטוי נאמר על פני שני מקטעים']);
+    if (det.windows > 1) facts.push(['איחוד', `${det.windows} חלונות חופפים אוחדו לזיהוי אחד`]);
+
+    return h('li', {class:'det', id:`${s.id}-det-${det.id}`, 'data-det':det.id, 'data-kind':det.kind, 'data-rule':det.ruleId,
+                    style:{'--deep':det.color.deep, '--hl':det.color.hl}},
+      h('div', {class:'det__head'},
+        h('span', {class:'det__rule', title:det.ruleLabel}, h('i', {class:'swatch', 'aria-hidden':'true'}), h('span', null, det.ruleLabel)),
+        h('span', {class:'det__kind'}, isTopic ? 'נושאי' : 'מילולי'),
+        this.rangeEl(s, det.start, det.end, 'det__time')),
+      h('blockquote', {class:'det__quote'},
+        det.quote.map(q => h('p', null, ...this.markedText(q.text, q.marks.map(([a, b]) => ({s:a, e:b, color:det.color.hl, k:'det'})))))),
+      isTopic && h('p', {class:'det__why'}, det.reason, ' ', h('span', {class:'det__conf'}, `ביטחון ${pct}%`)),
+      h('div', {class:'det__more', id:moreId, hidden:!open},
+        isTopic && h('div', {class:'conf'},
+          h('span', null, `ביטחון ${pct}%`),
+          h('span', {class:'conf__bar', role:'img', 'aria-label':`ביטחון ${pct} אחוז, סף ${det.threshold} אחוז`},
+            h('span', {class:'conf__fill', style:{width:`${pct}%`}}),
+            h('span', {class:'conf__thr', style:{'inset-inline-start':`${det.threshold}%`}})),
+          h('span', null, `סף ${det.threshold}%`)),
+        isTopic && h('div', {class:'evidence'},
+          h('div', {class:'evidence__title'}, 'המשפטים שהובילו להחלטה'),
+          h('ol', null, det.evidence.map(e => h('li', null,
+            this.timeEl(s, e.start), h('span', {class:'said'}, e.text), h('span', {class:'score'}, `${Math.round(e.score * 100)}%`))))),
+        h('dl', {class:'facts'}, facts.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]))),
+      h('div', {class:'det__actions'},
+        h('button', {class:'textbtn', type:'button', 'aria-expanded':String(open), 'aria-controls':moreId,
+                     onclick:e => this.toggleMore(key, e.currentTarget)}, open ? 'הסתרת פרטים' : 'פרטים'),
+        h('button', {class:'textbtn', type:'button', onclick:() => this.showInTranscript(s, det.id)}, 'הצגה בתמלול'),
+        h('a', {href:`${det.url}#t=${Math.floor(det.start / 1000)}`, target:'_blank', rel:'noopener',
+                title:'כתובת השידור עם היסט הזמן של הזיהוי'}, 'פתיחה במקור'))
+    );
+  },
+
+  toggleMore(key, btn){
+    const open = !this.expanded.has(key);
+    if (open) this.expanded.add(key); else this.expanded.delete(key);
+    btn.closest('.det').querySelector('.det__more').hidden = !open;
+    btn.textContent = open ? 'הסתרת פרטים' : 'פרטים';
+    btn.setAttribute('aria-expanded', String(open));
+  },
+
+  showInTranscript(s, detId){
+    if (!this.isSel(s)) return;
+    const det = s.dets[detId], d = this.domOf(s);
+    const ids = det.kind === 'literal' ? det.marks.map(m => m.segId) : det.evidence.map(e => e.segId);
+    const rows = ids.map(id => d.rows.get(id)).filter(Boolean);
+    if (!rows.length) return;
+    this.setAutoscroll(false);
+    rows[0].scrollIntoView({block:'center', behavior:'smooth'});
+    rows.forEach(r => { r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash'); });
+  },
+
+  showCard(detId){
+    const s = this.sel(), d = s && this.doms.get(s.id), card = d && d.cards.get(detId);
+    if (!card) return;
+    if (card.hidden) this.setFilter('all', 'all');
+    card.scrollIntoView({block:'nearest', behavior:'smooth'});
+    card.classList.remove('is-new'); void card.offsetWidth; card.classList.add('is-new');
+  },
+
+  setFilter(kind, rule){
+    this.filter = {kind, rule};
+    document.querySelector(`input[name="f-kind"][value="${kind}"]`).checked = true;
+    $('f-rule').value = rule;
+    this.applyFilters();
+  },
+
+  syncRuleFilter(){
+    const s = this.sel();
+    const opts = new Map();
+    if (s){
+      activeRules(s).forEach(r => opts.set(r.id, r.value));
+      for (const id of s.detOrder){ const d = s.dets[id]; if (!opts.has(d.ruleId)) opts.set(d.ruleId, d.ruleLabel); }
+    }
+    const sel = $('f-rule');
+    const sig = [...opts].map(([k, v]) => k + v).join('|');
+    if (sel.dataset.sig !== sig){
+      sel.dataset.sig = sig;
+      sel.replaceChildren(h('option', {value:'all'}, 'כל הכללים'), ...[...opts].map(([id, label]) => h('option', {value:id}, shortLabel(label, 34))));
+    }
+    if (this.filter.rule !== 'all' && !opts.has(this.filter.rule)) this.filter.rule = 'all';
+    sel.value = this.filter.rule;
+  },
+
+  applyFilters(){
+    const s = this.sel(), d = s && this.doms.get(s.id);
+    let shown = 0, total = 0;
+    if (d) for (const id of s.detOrder){
+      const det = s.dets[id], card = d.cards.get(id);
+      const ok = (this.filter.kind === 'all' || det.kind === this.filter.kind) &&
+                 (this.filter.rule === 'all' || det.ruleId === this.filter.rule);
+      card.hidden = !ok;
+      total++; if (ok) shown++;
+    }
+    $('det-count').textContent = total ? (shown === total ? `(${total})` : `(${shown} מתוך ${total})`) : '';
+    $('dets-empty').hidden = total > 0;
+    $('dets-filtered').hidden = !(total > 0 && shown === 0);
+    $('btn-export').disabled = total === 0;
+    const live = this.live();
+    const n = live ? live.detOrder.length : 0;
+    document.title = n ? `(${n}) ניטור שידורים – מדגים` : 'ניטור שידורים – מדגים';
+  },
+
+  clearUnseen(){ this.unseen = 0; $('btn-new-dets').hidden = true; },
+
+  /* ---------- export ---------- */
+  sessionJson(s){
+    const span = (a, b) => ({startMs:Math.round(a), endMs:Math.round(b), start:isoOf(s, a), end:isoOf(s, b)});
+    return {
+      schema:JSON_SCHEMA,
+      exportedAt:new Date().toISOString(),
+      session:{
+        id:s.id, name:s.name || null, channel:s.channel, sourceUrl:s.url, language:'he',
+        status:s.status === 'live' ? 'live' : s.interrupted ? 'interrupted' : s.status,
+        startedAt:new Date(s.t0).toISOString(), endedAt:s.endedAt ? new Date(s.endedAt).toISOString() : null,
+        durationMs:Math.round(s.sim), timeSource:s.broadcast ? 'broadcast' : 'capture',
+        coveragePct:Math.round(coverageOf(s) * 10) / 10
+      },
+      rules:s.rules.map(r => ({
+        ...(r.kind === 'literal'
+          ? {id:r.id, type:'phrase', value:r.value, variations:r.variations}
+          : {id:r.id, type:'topic', description:r.value, threshold:r.threshold / 100}),
+        enabled:r.enabled, removedDuringSession:!!r.removed})),
+      segments:s.timeline.filter(x => x.t === 'seg').map(x => s.segs[x.id]).filter(e => e && e.final)
+        .map(e => ({id:e.seg.id, ...span(e.seg.start, e.seg.end), text:e.seg.text})),
+      gaps:s.gaps.map(g => ({...span(g.start, g.end), reason:g.reason})),
+      detections:s.detOrder.map(id => s.dets[id]).map(d => ({
+        id:d.id, type:d.kind, ruleId:d.ruleId, rule:d.ruleLabel, channel:d.channel, ...span(d.start, d.end),
+        quote:d.quote.map(q => q.text).join(' '),
+        ...(d.kind === 'literal'
+          ? {matchedText:d.marks.map(m => s.segs[m.segId] ? s.segs[m.segId].seg.text.slice(m.s, m.e) : '').join(' '),
+             variant:d.variant, crossesSegmentBoundary:d.crossesBoundary, segmentIds:d.marks.map(m => m.segId)}
+          : {confidence:Math.round(d.confidence * 100) / 100, threshold:d.threshold / 100, reason:d.reason, mergedWindows:d.windows,
+             evidence:d.evidence.map(e => ({segmentId:e.segId, text:e.text, score:Math.round(e.score * 100) / 100}))}),
+        latencyMs:Math.round(d.latency), sourceLink:`${d.url}#t=${Math.floor(d.start / 1000)}`
+      }))
+    };
+  },
+
+  exportJson(){
+    const s = this.sel();
+    if (!s || s.status === 'draft') return;
+    const data = this.sessionJson(s);
+    download(`session-${stamp(s.t0)}.json`, JSON.stringify(data, null, 2), 'application/json');
+    this.toast(`הסשן יוצא לקובץ JSON: ${data.segments.length} מקטעים ו־${data.detections.length} זיהויים.`);
+  },
+
+  exportCsv(){
+    const s = this.sel();
+    if (!s || s.status === 'draft') return;
+    const list = s.detOrder.map(id => s.dets[id]).sort((a, b) => a.start - b.start);
+    const rows = [['מזהה','ערוץ','סוג זיהוי','כלל','התחלה','סיום','היסט מתחילת הקליטה','ציטוט','וריאציה','ביטחון','סיבת ההתאמה','קישור למקור']];
+    for (const d of list) rows.push([
+      d.id, d.channel, d.kind === 'topic' ? 'נושאי' : 'מילולי', d.ruleLabel,
+      clockOf(s, d.start), clockOf(s, d.end), hms(d.start), d.quote.map(q => q.text).join(' '),
+      d.variant || '', d.kind === 'topic' ? Math.round(d.confidence * 100) + '%' : '', d.reason || '',
+      `${d.url}#t=${Math.floor(d.start / 1000)}`]);
+    const csv = '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    download(`detections-${stamp(s.t0)}.csv`, csv, 'text/csv;charset=utf-8');
+    this.toast(`יוצאו ${list.length} זיהויים לקובץ CSV.`);
+  },
+
+  /* ---------- header meters & tape (selected session) ---------- */
+  updateClock(){
+    const s = this.sel();
+    $('clock-time').textContent = s && s.t0 && s.lastCapture != null ? clockOf(s, s.lastCapture) : '--:--:--';
+    $('clock-label').textContent = !s || !s.t0 ? 'קליטה אחרונה' : s.broadcast ? 'קליטה אחרונה, זמן שידור' : 'קליטה אחרונה, זמן קליטה';
+  },
+
+  updateMeters(){
+    const s = this.sel(), started = s && s.t0;
+    $('m-elapsed').textContent = started ? hms(s.sim) : '00:00:00';
+    $('m-coverage').textContent = started && s.sim > 0 ? `${coverageOf(s).toFixed(1)}%` : '–';
+    $('m-dets').textContent = s ? s.detOrder.length : 0;
+    this.updateClock();
+  },
+
+  renderTape(){
+    const s = this.sel();
+    if (!s || !s.t0){
+      $('tape-fill').style.width = '0';
+      $('tape-gaps').replaceChildren();
+      $('tape-from').textContent = $('tape-to').textContent = '--:--:--';
+      setText($('tape-caption'), s ? this.titleOf(s) : 'לא נבחר סשן');
+      return;
+    }
+    const d = this.domOf(s);
+    const domain = Math.max(s.sim, 60000);
+    const pct = v => `${(100 * v / domain).toFixed(3)}%`;
+    $('tape-fill').style.width = pct(s.sim);
+    $('tape-from').textContent = clockOf(s, 0);
+    $('tape-to').textContent = clockOf(s, s.sim);
+    const gaps = [...s.gaps];
+    if (s.openGap != null) gaps.push({start:s.openGap, end:s.sim});
+    $('tape-gaps').replaceChildren(...gaps.map(g =>
+      h('div', {class:'tape__gap', style:{'inset-inline-start':pct(g.start), width:pct(Math.max(g.end - g.start, 300))}})));
+    const lane = $('tape-dets');
+    for (const id of s.detOrder){
+      const det = s.dets[id];
+      let btn = d.tape.get(id);
+      if (!btn){
+        btn = h('button', {class:'tape__mark ' + (det.kind === 'topic' ? 'tape__mark--range' : 'tape__mark--tick'), type:'button',
+                           style:{'--hl':det.color.hl}, onclick:() => { this.selectTab('watch'); this.showCard(id); }});
+        d.tape.set(id, btn);
+        lane.append(btn);
+      }
+      btn.title = `${det.kind === 'topic' ? 'זיהוי נושאי' : 'זיהוי מילולי'}: ${det.ruleLabel}, ${clockOf(s, det.start)}`;
+      btn.setAttribute('aria-label', btn.title);
+      btn.style.insetInlineStart = pct(det.start);
+      if (det.kind === 'topic') btn.style.width = pct(det.end - det.start);
+    }
+  },
+
+  /* ---------- session settings: source & rules ---------- */
+  renderSettings(){
+    const s = this.sel();
+    if (!s) return;
+    const draft = s.status === 'draft', live = s.status === 'live', ended = s.status === 'ended';
+    const scope = $('scope');
+    if (draft) scope.replaceChildren(h('b', null, 'ההגדרות האלה שייכות רק לסשן הזה'),
+      `שינוי כאן לא משפיע על סשנים אחרים. ${s.copiedFrom ? `הכללים ההתחלתיים הועתקו מ"${s.copiedFrom}".` : ''}`);
+    else if (live) scope.replaceChildren(h('b', null, 'הכללים של הסשן הזה בלבד'),
+      'הסשן מנטר עכשיו. אפשר להוסיף ולערוך כללים, והשינוי יחול על תוכן שטרם נותח בסשן הזה.');
+    else scope.replaceChildren(h('b', null, 'הכללים שהיו פעילים בסשן הזה'),
+      'הסשן הסתיים, ולכן אי אפשר לערוך אותם. כדי לנטר שוב עם אותם כללים, שכפלו את הסשן לסשן חדש.');
+
+    $('f-name').value = s.name || '';
+    $('f-name').placeholder = `${s.channel || 'שם הערוץ'}, ${fmtDate(s.t0 || s.createdAt)}`;
+    $('f-channel').value = s.channel || '';
+    $('f-url').value = s.url || '';
+    $('f-name').disabled = ended;
+    $('f-channel').disabled = $('f-url').disabled = !draft;
+    setText($('source-note'), draft ? 'המקור נקבע כשהניטור מתחיל, ואי אפשר לשנות אותו אחרי זה.' : 'המקור של סשן שכבר התחיל קבוע.');
+    for (const k of ['channel', 'url']){ $('e-' + k).hidden = true; $('f-' + k).setAttribute('aria-invalid', 'false'); }
+
+    this.renderRules();
+
+    const others = this.sessions.filter(x => x.id !== s.id && activeRules(x).length);
+    $('copy-sec').hidden = ended || !others.length;
+    const fromSel = $('copy-from');
+    fromSel.replaceChildren(...others.map(x => h('option', {value:x.id}, `${shortLabel(this.titleOf(x), 44)} (${activeRules(x).length})`)));
+  },
+
+  renderRules(){
+    const s = this.sel();
+    if (!s) return;
+    const editable = this.editable(s);
+    const emptyText = {literal:'לא הוגדרו מילים או ביטויים בסשן הזה.', topic:'לא הוגדרו נושאים בסשן הזה.'};
+    for (const kind of ['literal', 'topic']){
+      const items = activeRules(s).filter(r => r.kind === kind);
+      const adding = editable && this.adding === kind;
+      $('rules-' + kind).replaceChildren(...(items.length || adding
+        ? items.map(r => editable && this.editing === r.id ? h('li', null, this.ruleForm(s, kind, r)) : this.ruleItem(s, r, editable))
+        : [h('li', {class:'side-empty'}, emptyText[kind])]));
+      $(`add-${kind}-slot`).replaceChildren(adding ? this.ruleForm(s, kind, null) : '');
+      $(`btn-add-${kind}`).hidden = !editable || adding;
+    }
+    $('st-rules-count').textContent = `(${activeRules(s).length})`;
+  },
+
+  addRule(s, data){
+    const used = new Set(activeRules(s).map(r => r.colorIndex));
+    let colorIndex = data.colorIndex;
+    if (!Number.isInteger(colorIndex) || used.has(colorIndex)){
+      colorIndex = PALETTE.findIndex((_, i) => !used.has(i));
+      if (colorIndex < 0) colorIndex = s.rules.length % PALETTE.length;
+    }
+    const rule = {enabled:true, variations:[], threshold:70, ...data, id:'r' + (++s.ruleSeq), colorIndex};
+    s.rules.push(rule);
+    return rule;
+  },
+
+  commitRules(s, rule, action){
+    if (s.status === 'live'){
+      backend.setRules(activeRules(s));
+      if (rule){ rule.updatedAt = backend.now(); rule.updatedAction = action; }
+      const label = rule ? shortLabel(rule.value) : '';
+      const texts = {
+        added:`נוסף הכלל "${label}". הוא חל מכאן והלאה.`,
+        updated:`הכלל "${label}" עודכן. השינוי חל מכאן והלאה.`,
+        removed:`הכלל "${label}" הוסר.`,
+        enabled:`הכלל "${label}" הופעל.`,
+        disabled:`הכלל "${label}" הושבת.`,
+        copied:'נוספו כללים מסשן אחר. הם חלים מכאן והלאה.'
+      };
+      this.addNote(s, texts[action]);
+      if (action === 'added' || action === 'updated') this.toast(`הכלל נשמר בסשן הזה. הוא יחול על תוכן שטרם נותח, החל מ־${clockOf(s, backend.now())}.`);
+    } else if (action === 'added' || action === 'updated'){
+      this.toast('הכלל נשמר בסשן הזה.');
+    }
+    this.renderRules();
+    this.renderHead();
+    this.syncRuleFilter();
+    this.updateSessionItem(s);
+    if (s.status === 'draft') this.renderSessions();
+    this.persistSoon();
+  },
+
+  ruleItem(s, r, editable){
+    const isLit = r.kind === 'literal';
+    const c = ruleColor(r);
+    return h('li', {class:'rule' + (r.enabled ? '' : ' is-off') + (editable ? '' : ' is-readonly'), style:{'--deep':c.deep, '--hl':c.hl}},
+      h('div', null,
+        h('div', {class:'rule__value'}, isLit ? h('span', {class:'hlword'}, r.value) : r.value),
+        isLit && r.variations.length > 0 && h('div', {class:'rule__meta'}, 'וריאציות: ' + r.variations.join(', ')),
+        !isLit && h('div', {class:'rule__meta'}, `סף ביטחון ${r.threshold}%`),
+        !r.enabled && h('div', {class:'rule__meta'}, 'מושבת'),
+        s.status === 'live' && r.updatedAt != null && h('div', {class:'rule__updated'}, r.updatedAction === 'added' ? 'נוסף ב־' : 'עודכן ב־', this.timeEl(s, r.updatedAt))),
+      editable && h('div', {class:'rule__side'},
+        h('label', {class:'switch', title:r.enabled ? 'השבתת הכלל' : 'הפעלת הכלל'},
+          h('input', {type:'checkbox', role:'switch', checked:r.enabled, 'aria-label':`כלל פעיל: ${r.value}`,
+                      onchange:e => { r.enabled = e.target.checked; this.commitRules(s, r, r.enabled ? 'enabled' : 'disabled'); }}),
+          h('span')),
+        h('span', {class:'rule__links'},
+          h('button', {class:'textbtn', type:'button', onclick:() => { this.editing = r.id; this.adding = null; this.renderRules(); }}, 'עריכה'),
+          h('button', {class:'textbtn textbtn--danger', type:'button', onclick:() => this.removeRule(s, r)}, 'מחיקה'))));
+  },
+
+  removeRule(s, r){
+    if (s.status === 'draft') s.rules = s.rules.filter(x => x !== r);
+    else r.removed = true;   // keep for the session record (JSON) once monitoring has started
+    this.commitRules(s, r, 'removed');
+  },
+
+  ruleForm(s, kind, rule){
+    const isNew = !rule;
+    const r = rule || {kind, value:'', variations:[], threshold:70};
+    const uid = 'rf' + Math.random().toString(36).slice(2, 7);
+    const err = h('span', {class:'field__error', hidden:true});
+    let valueInput, varInput, thr;
+    const fields = [];
+
+    if (kind === 'literal'){
+      valueInput = h('input', {class:'input', id:uid + '-v', value:r.value, placeholder:'לדוגמה: אגרת גודש', autocomplete:'off'});
+      varInput = h('input', {class:'input', id:uid + '-var', value:r.variations.join(', '), autocomplete:'off', 'aria-describedby':uid + '-varh'});
+      fields.push(
+        h('div', {class:'field'}, h('label', {for:uid + '-v'}, 'מילה או ביטוי מדויק'), valueInput),
+        h('div', {class:'field'}, h('label', {for:uid + '-var'}, 'וריאציות'), varInput,
+          h('span', {class:'field__hint', id:uid + '-varh'}, 'שמות, קיצורים והטיות, מופרדים בפסיק')));
+    } else {
+      valueInput = h('textarea', {class:'input', id:uid + '-v', rows:'2', placeholder:'תארו במשפט אחד על מה מדובר בדיון'});
+      valueInput.value = r.value;
+      thr = h('input', {type:'range', id:uid + '-thr', min:'50', max:'95', step:'5', value:String(r.threshold)});
+      const out = h('output', {for:uid + '-thr'}, `${r.threshold}%`);
+      thr.addEventListener('input', () => { out.textContent = `${thr.value}%`; });
+      fields.push(
+        h('div', {class:'field'}, h('label', {for:uid + '-v'}, 'תיאור הנושא'), valueInput),
+        h('div', {class:'field'}, h('label', {for:uid + '-thr'}, 'סף ביטחון להצגת זיהוי: ', out), thr,
+          h('div', {class:'range-ends', 'aria-hidden':'true'}, h('span', null, 'יותר זיהויים'), h('span', null, 'פחות התרעות שגויות'))));
+    }
+
+    const form = h('form', {class:'rule-form', novalidate:true}, fields, err,
+      h('div', {class:'actions'},
+        h('button', {class:'btn btn--primary btn--small', type:'submit'}, isNew ? 'הוספה' : 'שמירת שינויים'),
+        h('button', {class:'btn btn--ghost btn--small', type:'button', onclick:() => {
+          this.editing = null; this.adding = null; this.renderRules(); }}, 'ביטול')));
+
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const value = valueInput.value.trim();
+      if (!value){
+        err.textContent = kind === 'literal' ? 'הזינו מילה או ביטוי למעקב.' : 'תארו את הנושא למעקב.';
+        err.hidden = false; valueInput.focus();
+        return;
+      }
+      const data = kind === 'literal'
+        ? {kind, value, variations:varInput.value.split(/[,\n]/).map(x => x.trim()).filter(Boolean)}
+        : {kind, value, threshold:+thr.value};
+      const target = isNew ? this.addRule(s, data) : Object.assign(rule, data);
+      this.editing = null; this.adding = null;
+      this.commitRules(s, target, isNew ? 'added' : 'updated');
+    });
+    setTimeout(() => valueInput.focus(), 0);
+    return form;
+  },
+
+  copyRulesFrom(fromId){
+    const s = this.sel(), src = this.byId(fromId);
+    if (!s || !src || !this.editable(s)) return;
+    const have = new Set(activeRules(s).map(r => r.kind + '|' + normalize(r.value)));
+    let added = 0;
+    for (const r of activeRules(src)){
+      if (have.has(r.kind + '|' + normalize(r.value))) continue;
+      this.addRule(s, {kind:r.kind, value:r.value, variations:[...r.variations], threshold:r.threshold, enabled:r.enabled});
+      added++;
+    }
+    if (!added){ this.toast('כל הכללים של הסשן הזה כבר קיימים כאן.'); return; }
+    this.commitRules(s, null, 'copied');
+    this.toast(added === 1 ? 'נוסף כלל אחד לסשן הזה.' : `נוספו ${added} כללים לסשן הזה.`);
+  },
+
+  /* ---------- run control ---------- */
+  validateSource(s){
+    const errs = {};
+    if (!(s.channel || '').trim()) errs.channel = 'הזינו שם לערוץ.';
+    let url = null;
+    try { url = new URL((s.url || '').trim()); } catch { errs.url = 'זו אינה כתובת תקינה. הזינו כתובת מלאה שמתחילה ב־https://'; }
+    if (url && url.protocol !== 'https:') errs.url = `נדרשת כתובת HTTPS. הכתובת שהוזנה מתחילה ב־⁦${url.protocol}//⁩`;
+    for (const k of ['channel', 'url']){
+      $('f-' + k).setAttribute('aria-invalid', errs[k] ? 'true' : 'false');
+      $('e-' + k).hidden = !errs[k];
+      $('e-' + k).textContent = errs[k] || '';
+    }
+    return {ok:!Object.keys(errs).length, errs, warnM3u8:url && !/\.m3u8$/i.test(url.pathname)};
+  },
+
+  startSelected(){
+    const s = this.sel();
+    if (!s || s.status !== 'draft' || this.liveId || this.connectingId) return;
+    const v = this.validateSource(s);
+    if (!v.ok){
+      this.selectTab('settings');
+      this.setMsg(s, 'error', 'לא ניתן להתחיל ניטור', v.errs.url || v.errs.channel);
+      (v.errs.channel ? $('f-channel') : $('f-url')).focus();
+      return;
+    }
+    s.channel = s.channel.trim(); s.url = s.url.trim();
+    s.broadcast = $('sim-pdt').checked;
+    s.strip = {checks:[], summary:'בודק את החיבור', open:true, msg:null};
+    this.connectingId = s.id;
+    this.selectTab('watch');
+    this.renderStrip();
+    backend.setRules(activeRules(s));
+    backend.start({channel:s.channel, url:s.url});
+    if (v.warnM3u8) setTimeout(() => this.toast('הכתובת אינה מסתיימת ב־m3u8. ודאו שזו כתובת HLS ישירה.'), 50);
+  },
+
+  duplicateSelected(){
+    const s = this.sel();
+    if (!s) return;
+    const copy = this.newSession(s);
+    copy.copiedFrom = this.titleOf(s);
+    this.renderSettings();
+    this.toast('נוצר סשן חדש עם המקור והכללים של הסשן הקודם.');
+  },
+
+  toast(text, actionLabel, onAction){
+    const t = $('toast'), btn = $('toast-action');
+    $('toast-text').textContent = text;
+    btn.hidden = !actionLabel;
+    btn.textContent = actionLabel || '';
+    btn.onclick = onAction ? () => { t.classList.remove('is-on'); onAction(); } : null;
+    t.classList.add('is-on');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => t.classList.remove('is-on'), actionLabel ? 7000 : 3800);
+  },
+
+  init(){
+    $('vu').replaceChildren(...Array.from({length:12}, (_, i) =>
+      h('i', {style:{'--d':`${260 + (i * 97) % 380}ms`, '--p':(0.45 + ((i * 37) % 50) / 100).toFixed(2)}})));
+
+    this.sessions = this.loadSessions().map(s => this.reviveSession(s));
+    this.renderSessions();
+    const first = [...this.sessions].sort((a, b) => (b.t0 || b.createdAt) - (a.t0 || a.createdAt))[0];
+    this.select(first ? first.id : null);
+    if (this.sessions.some(s => s.interrupted)) this.persistNow();
+
+    // sessions & run control
+    $('btn-new').addEventListener('click', () => this.newSession());
+    $('btn-new-2').addEventListener('click', () => this.newSession());
+    $('btn-start').addEventListener('click', () => this.startSelected());
+    $('btn-stop').addEventListener('click', () => backend.stop());
+    $('btn-dup').addEventListener('click', () => this.duplicateSelected());
+    $('st-watch').addEventListener('click', () => this.selectTab('watch'));
+    $('st-settings').addEventListener('click', () => this.selectTab('settings'));
+    document.querySelector('.stabs').addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const next = document.activeElement.id === 'st-watch' ? 'settings' : 'watch';
+      this.selectTab(next); $(next === 'watch' ? 'st-watch' : 'st-settings').focus();
+    });
+
+    // session source fields (draft only, name editable until the session ends)
+    const bind = (id, key) => $(id).addEventListener('input', e => {
+      const s = this.sel();
+      if (!s) return;
+      s[key] = e.target.value;
+      if (key === 'channel') $('f-name').placeholder = `${s.channel || 'שם הערוץ'}, ${fmtDate(s.t0 || s.createdAt)}`;
+      this.renderHead(); this.updateSessionItem(s); this.renderTape();
+      this.persistSoon();
+    });
+    bind('f-name', 'name'); bind('f-channel', 'channel'); bind('f-url', 'url');
+
+    // rules
+    for (const kind of ['literal', 'topic']){
+      $(`btn-add-${kind}`).addEventListener('click', () => { this.adding = kind; this.editing = null; this.renderRules(); });
+    }
+    $('btn-copy').addEventListener('click', () => this.copyRulesFrom($('copy-from').value));
+
+    // search
+    const q = $('q');
+    let qTimer;
+    q.addEventListener('input', () => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(() => { this.search.q = q.value; this.runSearch(true); }, 180);
+    });
+    q.addEventListener('keydown', e => {
+      if (e.key === 'Enter'){ e.preventDefault(); this.gotoHit(this.search.cur + (e.shiftKey ? -1 : 1)); }
+      if (e.key === 'Escape'){ q.value = ''; this.search.q = ''; this.runSearch(false); }
+    });
+    $('q-next').addEventListener('click', () => this.gotoHit(this.search.cur + 1));
+    $('q-prev').addEventListener('click', () => this.gotoHit(this.search.cur < 0 ? -1 : this.search.cur - 1));
+
+    // detections
+    document.querySelectorAll('input[name="f-kind"]').forEach(r =>
+      r.addEventListener('change', () => { this.filter.kind = r.value; this.applyFilters(); }));
+    $('f-rule').addEventListener('change', e => { this.filter.rule = e.target.value; this.applyFilters(); });
+    $('btn-export').addEventListener('click', () => this.exportCsv());
+    $('btn-json').addEventListener('click', () => this.exportJson());
+    $('btn-new-dets').addEventListener('click', () => { $('pane-dets').scrollTo({top:0, behavior:'smooth'}); this.clearUnseen(); });
+    $('pane-dets').addEventListener('scroll', () => { if ($('pane-dets').scrollTop < 60 && this.unseen) this.clearUnseen(); }, {passive:true});
+
+    // transcript
+    const tr = $('transcript');
+    tr.addEventListener('scroll', () => {
+      const s = this.sel(), d = s && this.doms.get(s.id);
+      if (!d) return;
+      const atBottom = tr.scrollHeight - tr.scrollTop - tr.clientHeight < 40;
+      if (atBottom !== d.autoscroll) this.setAutoscroll(atBottom);
+    }, {passive:true});
+    tr.addEventListener('click', e => {
+      const mark = e.target.closest('mark[data-det]');
+      const row = e.target.closest('.seg--evidence');
+      if (mark) this.showCard(mark.dataset.det);
+      else if (row && row.dataset.det) this.showCard(row.dataset.det);
+    });
+    $('t-autoscroll').addEventListener('change', e => this.setAutoscroll(e.target.checked));
+    $('btn-jump').addEventListener('click', () => this.setAutoscroll(true));
+
+    // demo panel
+    $('sim-speed').addEventListener('change', e => backend.setSpeed(+e.target.value));
+    $('sim-drop').addEventListener('click', () => backend.disconnect(false));
+    $('sim-drop-long').addEventListener('click', () => backend.disconnect(true));
+    $('sim-noaudio').addEventListener('change', e => { backend.noAudio = e.target.checked; });
+    $('sim-reset').addEventListener('click', () => {
+      const s = this.sel();
+      if (!s || s.status !== 'draft') return this.toast('אפשר לטעון את כללי ההדגמה רק לסשן שעוד לא התחיל.');
+      this.loadDemoRules(s); s.copiedFrom = 'כללי ההדגמה';
+      this.renderSettings(); this.renderHead(); this.renderSessions(); this.persistSoon();
+      this.toast('כללי ההדגמה נטענו לסשן הזה.');
+    });
+    $('sim-clear').addEventListener('click', () => {
+      const keep = s => s.id === this.liveId || s.id === this.connectingId;
+      const removed = this.sessions.filter(s => !keep(s));
+      if (!removed.length) return this.toast('אין סשנים שמורים למחיקה.');
+      const before = this.sessions;
+      this.sessions = this.sessions.filter(keep);
+      removed.forEach(s => this.doms.delete(s.id));
+      this.renderSessions(); this.select(this.liveId || this.connectingId); this.persistNow();
+      this.toast(`נמחקו ${removed.length} סשנים.`, 'ביטול', () => {
+        this.sessions = [...this.sessions, ...before.filter(s => !this.sessions.includes(s))];
+        this.renderSessions(); this.persistNow(); this.toast('הסשנים שוחזרו.');
+      });
+    });
+
+    window.addEventListener('beforeunload', () => this.persistNow());
+  }
+};
+
+const backend = new MockBackend(evt => ui.handle(evt));
+ui.init();
+</script>
+</body>
+</html>
