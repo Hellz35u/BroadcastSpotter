@@ -1,26 +1,48 @@
 import media.MediaExtractor;
 import media.MediaLogger;
+import java.util.logging.Logger;
+import java.util.logging.Level;
 
 public class Main
 {
+    private static final Logger LOGGER = Logger.getLogger("media.Main");
+
     public static void main(String[] args) throws Exception
     {
         MediaLogger.initialize();
-        MediaExtractor extractor = new MediaExtractor();
 
-        String url = "https://n-160-6.cdn.avcom-bezeq.tv/webcache/redge-il/livehls/oil/kancdn-live/live/kan11/live.livx/playlist.m3u8";
+        LOGGER.info("BroadcastSpotter application started.");
 
-        extractor.startExtraction(url, true, true);
+        try
+        {
+            MediaExtractor extractor = new MediaExtractor();
 
-        System.out.println("Extraction started.");
+            String url = "https://kancdn.medonecdn.net/livehls/oil/kancdn-live/live/kan11/live.livx/playlist.m3u8";
 
-        Thread.sleep(30000);
+            LOGGER.info("Starting audio extraction.");
 
-        System.out.println("Stopping extraction...");
+            extractor.startExtraction(url);
 
-        extractor.stopExtraction();
+            System.out.println("Press Enter to stop extraction.");
 
-        System.out.println("Extraction stopped.");
-        System.out.println("Is running: " + extractor.isExtracting());
+            System.in.read();
+
+            LOGGER.info("Stop requested by user.");
+
+            extractor.stopExtraction();
+
+            LOGGER.info("Audio extraction stopped.");
+
+            System.out.println("Extraction stopped.");
+        }
+        catch (Exception e)
+        {
+            LOGGER.log(Level.SEVERE, "Application error.", e);
+            throw e;
+        }
+        finally
+        {
+            LOGGER.info("BroadcastSpotter application finished.");
+        }
     }
 }
