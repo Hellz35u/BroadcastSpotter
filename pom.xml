@@ -17,7 +17,7 @@
     </properties>
 
     <build>
-        <sourceDirectory>backend</sourceDirectory>
+        <sourceDirectory>backend/src</sourceDirectory>
     </build>
 
 </project>

@@ -1,6 +1,8 @@
+import java.util.logging.Logger;
+
 import media.MediaExtractor;
 import media.MediaLogger;
-import java.util.logging.Logger;
+
 import java.util.logging.Level;
 
 public class Main
