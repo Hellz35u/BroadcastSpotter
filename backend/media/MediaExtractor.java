@@ -12,7 +12,6 @@ import java.time.format.DateTimeFormatter;
 
 public class MediaExtractor
 {
-    private static final String SEGMENT_TIME = "10";
     private static final String NETWORK_TIMEOUT = "15000000";
     private static final String OUTPUT_DIRECTORY = "backend/output";
 
@@ -120,9 +119,9 @@ public class MediaExtractor
             "-map", "0:a:0",
             "-c:a", "pcm_s16le",
             "-ac", "1",
-            "-ar", "16000",
+            "-ar", String.valueOf(AudioConfig.SAMPLE_RATE),
             "-f", "segment",
-            "-segment_time", SEGMENT_TIME,
+            "-segment_time", String.valueOf(AudioConfig.SEGMENT_DURATION),
             currentRunDirectory + "/audio/audio_%05d.wav"
             ));
         }
@@ -133,7 +132,7 @@ public class MediaExtractor
             "-map", "0:v:0",
             "-c:v", "copy",
             "-f", "segment",
-            "-segment_time", SEGMENT_TIME,
+            "-segment_time", String.valueOf(AudioConfig.SEGMENT_DURATION),
             "-reset_timestamps", "1",
             currentRunDirectory + "/video/video_%05d.mp4"
             ));
