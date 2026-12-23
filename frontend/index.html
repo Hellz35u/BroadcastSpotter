@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BroadcastSpotter | ניטור חי</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="css/style.css">
+
+    <!-- Order matters: app.js uses everything defined by the files before it. -->
+    <script src="js/config.js" defer></script>
+    <script src="js/sampleData.js" defer></script>
+    <script src="js/channels.js" defer></script>
+    <script src="js/demo.js" defer></script>
+    <script src="js/ui.js" defer></script>
+    <script src="js/app.js" defer></script>
+</head>
+<body>
+    <!-- Icon definitions. Used with <use href="#icon-name">, colored by CSS "color". -->
+    <svg class="icon-definitions" aria-hidden="true">
+        <symbol id="icon-wave" viewBox="0 0 24 24">
+            <path d="M2 10v4M6 7v10M10 3v18M14 7v10M18 4v16M22 10v4"/>
+        </symbol>
+        <symbol id="icon-check" viewBox="0 0 24 24">
+            <path d="M6 12.5l4 4 8-9"/>
+        </symbol>
+        <symbol id="icon-close" viewBox="0 0 24 24">
+            <path d="M6 6l12 12M18 6L6 18"/>
+        </symbol>
+        <symbol id="icon-plus" viewBox="0 0 24 24">
+            <path d="M12 4v16M4 12h16"/>
+        </symbol>
+        <symbol id="icon-edit" viewBox="0 0 24 24">
+            <path d="M4 20l1-5L16 4l4 4L9 19zM13.5 6.5l4 4"/>
+        </symbol>
+        <symbol id="icon-trash" viewBox="0 0 24 24">
+            <path d="M4 6.5h16M9 6.5V4h6v2.5M6 6.5l1 14h10l1-14M10 10.5v6M14 10.5v6"/>
+        </symbol>
+        <symbol id="icon-chat" viewBox="0 0 24 24">
+            <path d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17h-8l-5 4v-4H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4zM7.5 9h9M7.5 12.5h5"/>
+        </symbol>
+        <symbol id="icon-send" viewBox="0 0 24 24">
+            <path d="M21 3L3 11l7 3 3 7zM21 3L10 14" transform="matrix(-1 0 0 1 24 0)"/>
+        </symbol>
+        <symbol id="icon-play" viewBox="0 0 24 24">
+            <path d="M8 5l11 7-11 7z" fill="currentColor"/>
+        </symbol>
+        <symbol id="icon-pause" viewBox="0 0 24 24">
+            <path d="M8 5v14M16 5v14" stroke-width="4"/>
+        </symbol>
+        <symbol id="icon-backward" viewBox="0 0 24 24">
+            <path d="M12 6l-7 6 7 6zM20 6l-7 6 7 6z" fill="currentColor"/>
+        </symbol>
+        <symbol id="icon-forward" viewBox="0 0 24 24">
+            <path d="M12 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor"/>
+        </symbol>
+        <symbol id="icon-stop" viewBox="0 0 24 24">
+            <rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor"/>
+        </symbol>
+        <symbol id="icon-filter" viewBox="0 0 24 24">
+            <path d="M3 4h18l-7 9v7l-4-2.5V13z"/>
+        </symbol>
+        <symbol id="icon-bell" viewBox="0 0 24 24">
+            <path d="M6 16V10.500a6 6 0 0 1 12 0V16l2 2.500H4zM10 21.500h4M12 4.500V2.500"/>
+        </symbol>
+        <symbol id="icon-chevron" viewBox="0 0 24 24">
+            <path d="M5 9l7 7 7-7"/>
+        </symbol>
+        <symbol id="icon-arrow" viewBox="0 0 24 24">
+            <path d="M15 5l-7 7 7 7"/>
+        </symbol>
+        <symbol id="icon-download" viewBox="0 0 24 24">
+            <path d="M12 3v12M7 10.500l5 5 5-5M4 16v5h16v-5"/>
+        </symbol>
+    </svg>
+
+    <header class="header">
+        <h1 class="brand" dir="ltr">
+            <svg class="icon brand__icon" aria-hidden="true"><use href="#icon-wave"/></svg>
+            <span>Broadcast<span class="brand__accent">Spotter</span></span>
+        </h1>
+
+        <nav class="nav" aria-label="ניווט ראשי">
+            <a class="nav__item nav__item--active" href="#main" aria-current="page">ניטור חי</a>
+            <button class="nav__item" id="historyButton" type="button" aria-haspopup="dialog">היסטוריה</button>
+        </nav>
+    </header>
+
+    <main class="dashboard" id="main">
+
+        <div class="channel-bar">
+            <!-- Channel cards are rendered from the list managed by channels.js -->
+            <fieldset class="channels">
+                <legend class="visually-hidden">בחירת ערוץ לניטור</legend>
+                <div class="channels__list" id="channelList"></div>
+                <div class="channels__empty" id="channelEmpty" hidden>
+                    <p>אין ערוצים ברשימה. אפשר להוסיף ערוץ חדש.</p>
+                    <button class="text-button" type="button" data-restore-defaults hidden></button>
+                </div>
+            </fieldset>
+            <button class="add-channel" id="addChannelButton" type="button" aria-label="הוספת ערוץ" title="הוספת ערוץ">
+                <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>
+            </button>
+        </div>
+
+        <section class="toolbar" aria-label="בקרת ניטור">
+            <div class="toolbar__channel">
+                <p>ערוץ נבחר: <strong id="selectedChannel"></strong></p>
+                <p class="toolbar__hint" id="channelHint" hidden>כדי להחליף ערוץ יש לעצור את הניטור</p>
+                <button class="text-button toolbar__hint" id="missingUrlButton" type="button" hidden>חסרה כתובת שידור. להזנת כתובת</button>
+                <p class="toolbar__hint" id="unsavedNotice" role="status" hidden>השינויים בערוצים לא נשמרו במכשיר ויאבדו ברענון.</p>
+            </div>
+
+            <div class="monitoring" id="monitoring">
+                <span class="monitoring__demo" id="demoLabel" hidden>הדגמה</span>
+                <p class="monitoring__status" role="status">
+                    <span class="monitoring__label" id="monitoringLabel"></span>
+                    <span class="monitoring__dot" aria-hidden="true"></span>
+                </p>
+                <time class="monitoring__time" id="monitoringTime" dir="ltr" aria-label="משך הניטור"></time>
+                <button class="monitor-button" id="monitorButton" type="button"></button>
+            </div>
+        </section>
+
+        <div class="panels">
+            <section class="panel panel--chat" aria-labelledby="chatTitle">
+                <div class="panel__header">
+                    <svg class="icon panel__icon" aria-hidden="true"><use href="#icon-chat"/></svg>
+                    <h2 class="panel__title" id="chatTitle">עוזר הניטור</h2>
+                </div>
+
+                <details class="tracked">
+                    <summary class="tracked__summary" id="keywordSummary">
+                        ביטויים במעקב <span id="keywordCount" dir="ltr"></span>
+                        <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+                    </summary>
+                    <ul class="tracked__list" id="keywordList"></ul>
+                    <p class="tracked__empty" id="keywordEmpty" hidden>עדיין אין ביטויים במעקב.</p>
+                </details>
+
+                <ol class="chat" id="chatMessages" role="log" aria-label="הודעות" tabindex="0"></ol>
+
+                <form class="chat-form" id="chatForm">
+                    <textarea class="field chat-form__input" id="chatInput" rows="1" maxlength="1000" dir="auto"
+                              placeholder="למשל: בנק ישראל, אגרת גודש" aria-label="הודעה לעוזר הניטור"></textarea>
+                    <button class="chat-form__send" type="submit" aria-label="שליחה" title="שליחה">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg>
+                    </button>
+                </form>
+            </section>
+
+            <section class="panel" aria-label="תמלול ומקטעי שמע">
+                <div class="panel__header tabs" role="tablist" aria-label="תצוגת תוכן">
+                    <button class="tab" id="transcriptTab" type="button" role="tab"
+                            data-tab="transcript" aria-controls="transcriptPanel">
+                        <svg class="icon tab__icon" aria-hidden="true"><use href="#icon-wave"/></svg>
+                        <span class="badge" id="feedBadge" hidden></span>
+                        תמלול חי
+                    </button>
+                    <span class="tabs__divider" aria-hidden="true"></span>
+                    <button class="tab" id="segmentsTab" type="button" role="tab"
+                            data-tab="segments" aria-controls="segmentsPanel">
+                        מקטעי שמע
+                    </button>
+                </div>
+
+                <div class="panel__body" id="transcriptPanel" role="tabpanel"
+                     aria-labelledby="transcriptTab" tabindex="0"></div>
+                <div class="panel__body" id="segmentsPanel" role="tabpanel"
+                     aria-labelledby="segmentsTab" tabindex="0" hidden></div>
+            </section>
+
+            <section class="panel" aria-labelledby="detectionsTitle">
+                <div class="panel__header">
+                    <h2 class="panel__title" id="detectionsTitle">זיהויים</h2>
+                    <span class="count" id="detectionCount" dir="ltr"></span>
+                    <button class="icon-button icon-button--framed panel__filter" id="filterButton" type="button"
+                            aria-label="סינון זיהויים" aria-expanded="false" aria-controls="filterBar">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-filter"/></svg>
+                    </button>
+                </div>
+
+                <div class="filter-bar" id="filterBar" hidden>
+                    <select class="field" id="filterTerm" aria-label="סינון לפי ביטוי"></select>
+                    <input class="field" id="filterText" type="search" placeholder="חיפוש בציטוט"
+                           aria-label="חיפוש בציטוט">
+                    <button class="text-button" id="filterClear" type="button">ניקוי</button>
+                </div>
+
+                <div class="panel__body panel__body--cards" id="detectionList"></div>
+            </section>
+        </div>
+    </main>
+
+    <dialog class="dialog" id="historyDialog" aria-labelledby="historyTitle">
+        <div class="dialog__content">
+            <div class="panel__header">
+                <h2 class="panel__title" id="historyTitle">היסטוריית ניטורים</h2>
+                <span class="badge" id="historyBadge">נתוני דוגמה</span>
+                <button class="icon-button dialog__close" id="historyClose" type="button" aria-label="סגירה">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+                </button>
+            </div>
+            <div class="dialog__body" id="historyContent"></div>
+        </div>
+    </dialog>
+
+    <!-- Used both for adding and for editing a channel -->
+    <dialog class="dialog dialog--form" id="channelDialog" aria-labelledby="channelFormTitle">
+        <form class="dialog__content" id="channelForm" novalidate autocomplete="off">
+            <div class="panel__header">
+                <h2 class="panel__title" id="channelFormTitle"></h2>
+                <button class="icon-button dialog__close" id="channelFormClose" type="button" aria-label="סגירה">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+                </button>
+            </div>
+
+            <div class="dialog__body form" id="channelFormBody">
+                <div class="form__row">
+                    <label for="channelName">שם הערוץ</label>
+                    <input class="field" id="channelName" type="text" dir="auto" maxlength="60"
+                           placeholder="לדוגמה: BBC News" aria-required="true" aria-describedby="channelNameError">
+                    <p class="form__error" id="channelNameError" role="alert"></p>
+                </div>
+
+                <div class="form__row">
+                    <div class="form__label">
+                        <label for="channelUrl">כתובת השידור</label>
+                        <button class="help-button" id="urlHelpButton" type="button" aria-label="אילו קישורים ניתן להזין?"
+                                aria-expanded="false" aria-controls="urlHelp" aria-describedby="urlHelp">?</button>
+                    </div>
+                    <input class="field form__url" id="channelUrl" type="text" inputmode="url" dir="ltr" spellcheck="false"
+                           placeholder="https://example.com/live/playlist.m3u8" aria-required="true"
+                           aria-describedby="channelUrlError">
+                    <p class="form__error" id="channelUrlError" role="alert"></p>
+                    <label class="form__check">
+                        <input id="channelSaveUrl" type="checkbox" aria-describedby="sensitiveUrlNote">
+                        שמור את כתובת השידור במכשיר זה
+                    </label>
+                    <p class="form__note" id="sensitiveUrlNote" role="status" hidden>הכתובת כוללת פרטי גישה, ולכן לא תישמר במכשיר. אחרי רענון יהיה צורך להזין אותה שוב.</p>
+                </div>
+
+                <div class="form__row">
+                    <span id="logoLabel">לוגו הערוץ <span class="form__optional">(לא חובה)</span></span>
+                    <div class="logo-picker">
+                        <div class="channel__face logo-picker__preview" id="logoPreview"></div>
+                        <div class="logo-picker__actions">
+                            <button class="text-button" id="logoChoose" type="button" aria-describedby="logoLabel channelLogoFileError"></button>
+                            <button class="text-button text-button--danger" id="logoRemove" type="button">הסרת תמונה</button>
+                        </div>
+                        <input id="channelLogoFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+                    </div>
+                    <p class="form__error" id="channelLogoFileError" role="alert"></p>
+                </div>
+
+                <div id="restoreDefaultsRow">
+                    <button class="text-button" type="button" data-restore-defaults hidden></button>
+                </div>
+                <button class="text-button" id="restoreOriginalButton" type="button" hidden>שחזור ההגדרות המקוריות</button>
+            </div>
+
+            <div class="dialog__footer">
+                <button class="button button--primary" id="channelFormSubmit" type="submit"></button>
+                <button class="button" id="channelFormCancel" type="button">ביטול</button>
+            </div>
+        </form>
+
+        <div class="help" id="urlHelp" popover="manual" role="tooltip">
+            <h3 class="help__title">אילו קישורים ניתן להזין?</h3>
+            <p>יש להזין קישור ישיר למקור שידור חי של וידאו או אודיו.</p>
+            <h4 class="help__subtitle">פורמטים נפוצים</h4>
+            <ul class="help__list">
+                <li dir="ltr">HLS (.m3u8)</li>
+                <li dir="ltr">MPEG-DASH (.mpd)</li>
+                <li dir="ltr">MPEG-TS (.ts)</li>
+                <li dir="ltr">MP3 (.mp3)</li>
+                <li dir="ltr">AAC (.aac)</li>
+            </ul>
+            <h4 class="help__subtitle">פרוטוקולי שידור נוספים</h4>
+            <ul class="help__list">
+                <li dir="ltr">RTSP (rtsp://)</li>
+                <li dir="ltr">RTMP (rtmp://)</li>
+                <li dir="ltr">SRT (srt://)</li>
+            </ul>
+            <h4 class="help__subtitle">דוגמה</h4>
+            <p class="help__example" dir="ltr">https://example.com/live/playlist.m3u8</p>
+            <p>גם כתובות ללא סיומת מפורשת עשויות לעבוד.</p>
+            <p>קישור לדף אינטרנט המציג נגן אינו מספיק. יש להזין קישור ישיר למקור המדיה.</p>
+            <p>התמיכה בפועל תלויה במקור השידור.</p>
+        </div>
+    </dialog>
+
+    <dialog class="dialog dialog--confirm" id="confirmDialog" role="alertdialog"
+            aria-labelledby="confirmTitle" aria-describedby="confirmText">
+        <div class="dialog__content">
+            <div class="panel__header">
+                <h2 class="panel__title" id="confirmTitle"></h2>
+            </div>
+            <p class="dialog__body dialog__text" id="confirmText"></p>
+            <div class="dialog__footer">
+                <button class="button button--danger" id="confirmAccept" type="button"></button>
+                <button class="button" id="confirmCancel" type="button">ביטול</button>
+            </div>
+        </div>
+    </dialog>
+</body>
+</html>
