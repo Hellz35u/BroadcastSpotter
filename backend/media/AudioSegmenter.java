@@ -56,15 +56,8 @@ public class AudioSegmenter
                 buffer.flip();
 
                 AudioSegment segment = createSegment();
-
-                saveSegment(segment);
-
-                System.out.println(
-                "Segment: " + segment.getSegmentIndex()
-                + " | Start: " + segment.getStartTimeMs()
-                + " | End: " + segment.getEndTimeMs()
-                + " | Bytes: " + segment.getAudioData().length
-            );
+                
+                saveSegment(segment); //Temp
 
                 buffer.position(AudioConfig.STEP_SIZE);
                 buffer.compact();
