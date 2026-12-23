@@ -48,3 +48,9 @@ public class Main
         }
     }
 }
+
+// https://i24newshebrew-cdn.encoders.immergo.tv/master.m3u8 (24 news)
+// https://r.il.cdn-redge.media/livehls/oil/ch14/live/ch14/live.livx/playlist.m3u8 (14 news)
+// https://r.il.cdn-redge.media/livehls/oil/freetv/live/reshet_13/live.livx/playlist.m3u8 (13 new)
+// https://n-121-6.il.cdn-redge.media/livehls/oil/freetv/live/keshet_12/live.livx/playlist.m3u8 (12 news)
+// https://kancdn.medonecdn.net/livehls/oil/kancdn-live/live/kan11/live.livx/playlist.m3u8 (kan 11)
