@@ -1,0 +1,11 @@
+# Generated media files
+/backend/output/
+
+# Generated logs
+/backend/logs/
+
+# Java compiled files
+*.class
+/out/
+/target/
+/target_backup/
