@@ -3,7 +3,7 @@ package backend.transcription;
 import java.util.ArrayList;
 import java.util.List;
 
-// Finds keywords in a list of words
+// Finds keywords in words
 public class WordSpotter {
     private final List<String> keywords;
 
@@ -11,7 +11,7 @@ public class WordSpotter {
         this.keywords = keywords;
     }
 
-    // returns the words that match any keyword
+
     public List<Word> spot(List<Word> words) {
         List<Word> hits = new ArrayList<>();
         for (Word w : words) {

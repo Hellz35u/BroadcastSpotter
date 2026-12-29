@@ -1,9 +1,9 @@
 package backend.transcription;
 
-// Cleans Hebrew text so words can be compared
+// Hebrew text cleanup for matching
 public class HebrewNormalizer {
 
-    // removes niqqud and punctuation, turns final letters to regular
+    // remove niqqud and punctuation, final letters to regular
     public static String normalize(String s) {
         String finals = "ךםןףץ";
         String regular = "כמנפצ";
@@ -17,7 +17,7 @@ public class HebrewNormalizer {
         return sb.toString();
     }
 
-    // true if word equals keyword, or keyword with a prefix (ב, ה, ל...)
+    // match: exact, or with a prefix
     public static boolean matches(String word, String keyword) {
         String w = normalize(word);
         String k = normalize(keyword);
