@@ -8,6 +8,7 @@
 *.class
 /out/
 /target/
+/target_backup/
 
 # Secrets (API keys)
 .env
