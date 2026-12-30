@@ -2,6 +2,9 @@ import java.util.logging.Logger;
 
 import media.MediaExtractor;
 import media.MediaLogger;
+import transcription.Transcriber;
+import transcription.TranscriptionService;
+import transcription.WhisperServerManager;
 
 import java.util.logging.Level;
 
@@ -15,27 +18,28 @@ public class Main
 
         LOGGER.info("BroadcastSpotter application started.");
 
+        WhisperServerManager whisperServer = new WhisperServerManager();
+        TranscriptionService transcriptionService = new TranscriptionService(new Transcriber());
+        MediaExtractor extractor = new MediaExtractor();
+
         try
         {
-            MediaExtractor extractor = new MediaExtractor();
-
             String url = "https://n-121-6.il.cdn-redge.media/livehls/oil/freetv/live/keshet_12/live.livx/playlist.m3u8";
+
+            System.out.println("Loading the transcription model...");
+
+            whisperServer.start();
+            transcriptionService.start();
 
             LOGGER.info("Starting audio extraction.");
 
-            extractor.startExtraction(url);
+            extractor.startExtraction(url, transcriptionService::submit);
 
             System.out.println("Press Enter to stop extraction.");
 
             System.in.read();
 
             LOGGER.info("Stop requested by user.");
-
-            extractor.stopExtraction();
-
-            LOGGER.info("Audio extraction stopped.");
-
-            System.out.println("Extraction stopped.");
         }
         catch (Exception e)
         {
@@ -44,6 +48,15 @@ public class Main
         }
         finally
         {
+            extractor.stopExtraction();
+
+            LOGGER.info("Audio extraction stopped.");
+
+            transcriptionService.stop();
+            whisperServer.stop();
+
+            System.out.println("Extraction stopped.");
+
             LOGGER.info("BroadcastSpotter application finished.");
         }
     }
