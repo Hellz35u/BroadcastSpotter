@@ -10,6 +10,7 @@ import java.util.logging.SimpleFormatter;
 
 
 
+
 public class MediaLogger
 {
     private static final String LOG_DIRECTORY = "backend/logs";
