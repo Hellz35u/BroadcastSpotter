@@ -2,310 +2,312 @@
 
 // Application state and user interactions.
 // Every action follows the same path: update "state", then call the matching ui.js function.
+// Everything is kept in memory only, so refreshing the page starts over.
 
-const KEYWORDS_STORAGE_KEY = "broadcastspotter.keywords";
-const MAX_KEYWORD_LENGTH = 120;
-const SKIP_SECONDS = 2;
-
-// The single source of all displayed content. In the future it will be filled by the backend.
-const data = USE_SAMPLE_DATA
-    ? SAMPLE_DATA
-    : { keywords: [], transcript: [], segments: [], detections: [], history: [] };
-
-// Performs monitoring and playback. In the future: api.js and player.js.
-// While it is null, monitoring stays disabled.
-const service = USE_SAMPLE_DATA ? DEMO : null;
+const UPDATE_INTERVAL_MS = 2000;
 
 const state = {
-    channelId: null,                // Set at startup. Stays null while there are no channels.
-    keywords: loadKeywords(),
-    chatMessages: [],               // { sender: "user" | "assistant", text, time }
+    channelId: null,                // Null only while there are no channels.
+    editedChannelId: null,          // The channel in the open form, or null when adding a new one.
+    keywords: [],
+    segments: [],                   // Transcription results of all channels, oldest first.
+    detections: [],                 // { id, term, segment }, newest first.
+    history: [],                    // Transcriptions that ended, newest first.
     activeTab: "transcript",
     activeDetectionId: null,
     filter: { term: "", text: "" },
 
-    // The possible statuses are listed in MONITORING_VIEWS in ui.js.
-    monitoring: { status: "IDLE", elapsedSeconds: 0, available: service !== null },
-
-    // One shared player, so only one segment can play at a time.
-    player: { segmentIndex: null, position: 0, isPlaying: false },
-
-    // The open channel form. channelId is null when adding a new channel.
-    channelForm: { channelId: null, logo: null, lightBackground: false }
+    // The possible statuses are listed in TRANSCRIPTION_VIEWS in ui.js.
+    transcription: {
+        status: "IDLE",
+        error: "",
+        sessionNumber: 0,           // Tells apart segments of different runs, which all start from 0.
+        lastSegmentIndex: -1,
+        startedAt: null,
+        elapsedSeconds: 0
+    }
 };
 
 
 /* ---------- Data for the selected channel ---------- */
 
-function forSelectedChannel(items) {
-    return items.filter(item => item.channelId === state.channelId);
+function getSelectedSegments() {
+    return state.segments.filter(segment => segment.channelId === state.channelId);
 }
 
-function findDetection(id) {
-    return data.detections.find(detection => detection.id === id) || null;
-}
-
-function findSegment(index) {
-    return forSelectedChannel(data.segments).find(segment => segment.index === index);
+function getSelectedDetections() {
+    return state.detections.filter(detection => detection.segment.channelId === state.channelId);
 }
 
 function matchesFilter(detection) {
     const { term, text } = state.filter;
 
     return (term === "" || detection.term === term)
-        && detection.excerpt.toLowerCase().includes(text.trim().toLowerCase());
+        && detection.segment.text.toLowerCase().includes(text.trim().toLowerCase());
 }
 
 
 /* ---------- Refreshing parts of the screen ---------- */
 
 function refreshTranscript() {
-    renderTranscript(forSelectedChannel(data.transcript), state.keywords, findDetection(state.activeDetectionId));
+    const active = state.detections.find(detection => detection.id === state.activeDetectionId);
+
+    renderTranscript(getSelectedSegments(), state.keywords, findChannel(state.channelId),
+        active ? active.segment.id : null);
 }
 
 function refreshDetections() {
-    const all = forSelectedChannel(data.detections);
+    const all = getSelectedDetections();
+    const terms = [...new Set(all.map(detection => detection.term))];
 
-    renderDetections(all.filter(matchesFilter), all.length, forSelectedChannel(data.segments),
-        Channels.getAll(), findDetection(state.activeDetectionId));
+    renderFilterTerms(terms, state.filter.term);
+    renderDetections(all.filter(matchesFilter), all.length, findChannel(state.channelId), state.activeDetectionId);
     markFilterActive(state.filter.term !== "" || state.filter.text.trim() !== "");
-    updatePlayback(state.player);
 }
 
-// Call after the channel list itself has changed.
-function refreshChannels() {
-    renderChannels(Channels.getAll(), state.channelId);
-    renderChannelNotices(Channels.getRemovedDefaultCount(), Channels.hasUnsavedChanges());
-    refreshDetections();        // Cards show the channel name.
-    refreshMonitoring();
+function refreshTranscription() {
+    renderTranscription(state.transcription, findChannel(state.channelId));
 }
 
-function refreshMonitoring() {
-    renderMonitoring(state.monitoring, Channels.find(state.channelId), USE_SAMPLE_DATA);
+// Everything that shows the selected channel or its results.
+function refreshSelectedChannel() {
+    renderPlayerChannel(findChannel(state.channelId));
+    renderSegments(getSelectedSegments());
+    refreshTranscript();
+    refreshDetections();
+    refreshTranscription();
 }
 
 
 /* ---------- Channels ---------- */
 
 function selectChannel(channelId) {
-    const channelChanged = channelId !== state.channelId;
-
     state.channelId = channelId;
-    Channels.saveSelectedId(channelId);
-
-    // Open the newest detection of the channel, as detections are sorted newest first.
-    const detections = forSelectedChannel(data.detections);
-    state.activeDetectionId = detections.length > 0 ? detections[0].id : null;
-
-    if (channelChanged) clearFilter();
-
-    renderFilterTerms([...new Set(detections.map(detection => detection.term))], state.filter.term);
-    renderSegments(forSelectedChannel(data.segments));
-    selectSegment(null);
-    refreshTranscript();
-    refreshDetections();
-    refreshMonitoring();
+    state.activeDetectionId = null;
+    clearFilter();
+    refreshSelectedChannel();
+    playSelectedChannel();
 }
 
+function playSelectedChannel() {
+    const channel = findChannel(state.channelId);
 
-/* ---------- Managing channels ---------- */
-
-function openAddChannel() {
-    state.channelForm = { channelId: null, logo: null, lightBackground: false };
-    openChannelForm(null);
-    refreshChannelForm();
-}
-
-function openEditChannel(id) {
-    if (isMonitored(id)) return;
-
-    const channel = Channels.find(id);
-
-    state.channelForm = { channelId: id, logo: channel.logo, lightBackground: channel.lightBackground };
-    openChannelForm(channel);
-    refreshChannelForm();
-}
-
-// The parts of the form that depend on what was typed or chosen so far.
-function refreshChannelForm() {
-    renderLogoPreview({ ...state.channelForm, name: byId("channelName").value });
-    renderUrlSaving(Channels.isSensitiveUrl(byId("channelUrl").value));
-}
-
-async function chooseLogo(file) {
-    const form = state.channelForm;
-
-    try {
-        const result = await Channels.readLogo(file);
-        if (form !== state.channelForm) return;     // The form was closed meanwhile.
-
-        Object.assign(form, result);
-        showFieldError("channelLogoFile", "");
-        refreshChannelForm();
-    } catch (error) {
-        if (form === state.channelForm) showFieldError("channelLogoFile", error.message);
+    if (channel === null) {
+        releaseStream();
+    } else {
+        playStream(channel.streamUrl);
     }
 }
 
-function removeLogo() {
-    state.channelForm.logo = null;
-    state.channelForm.lightBackground = false;
-    showFieldError("channelLogoFile", "");
-    refreshChannelForm();
-    byId("logoChoose").focus();
+function openForm(channelId) {
+    if (channelId !== null && isLocked(channelId)) return;
+
+    state.editedChannelId = channelId;
+    openChannelForm(findChannel(channelId));
 }
 
 function submitChannelForm() {
-    const { channelId, logo, lightBackground } = state.channelForm;
-    const fields = {
-        name: byId("channelName").value,
-        streamUrl: byId("channelUrl").value,
-        saveUrl: byId("channelSaveUrl").checked,
-        logo,
-        lightBackground
-    };
-    const errors = Channels.validate(fields, channelId);
+    const id = state.editedChannelId;
+    const fields = cleanChannelFields(readChannelForm());
+    const errors = validateChannel(fields, id);
 
-    renderChannelErrors(errors);
-    if (errors.name || errors.streamUrl) {
-        byId(errors.name ? "channelName" : "channelUrl").focus();
-        return;
-    }
+    showChannelErrors(errors);
+    if (Object.keys(errors).length > 0) return;
 
     byId("channelDialog").close();
 
-    if (channelId === null) {
-        addChannel(fields);
+    if (id === null) {
+        saveNewChannel(fields);
     } else {
-        Channels.update(channelId, fields);
-        refreshChannels();
-        focusChannel(channelId, "[data-edit-channel]");
+        saveEditedChannel(id, fields);
     }
 }
 
-function addChannel(fields) {
-    const id = Channels.add(fields);
+function saveNewChannel(fields) {
+    const channel = addChannel(fields);
 
-    // While monitoring, the new channel is added without leaving the monitored one.
-    if (!isMonitoring()) selectChannel(id);
-    refreshChannels();
-    focusChannel(id, isMonitoring() ? "[data-edit-channel]" : "input");
+    // During transcription, the new channel is added without leaving the current one.
+    if (!isTranscriptionActive()) selectChannel(channel.id);
+    renderChannels(channels, state.channelId);
+    refreshTranscription();
+    scrollToChannel(channel.id);
+}
+
+function saveEditedChannel(id, fields) {
+    const isNewUrl = fields.streamUrl !== findChannel(id).streamUrl;
+
+    updateChannel(id, fields);
+    renderChannels(channels, state.channelId);
+    refreshSelectedChannel();
+    if (id === state.channelId && isNewUrl) playSelectedChannel();
 }
 
 function confirmRemoveChannel(id) {
-    if (isMonitored(id)) return;
+    if (isLocked(id)) return;
 
-    askConfirmation("הסרת ערוץ",
-        "האם אתה בטוח שברצונך להסיר את הערוץ " + quoteIsolated(Channels.find(id).name) + "?\n"
-            + "ההקלטות, התמלולים, הזיהויים וההיסטוריה לא יימחקו.",
-        "הסר ערוץ", () => removeChannel(id));
+    openConfirmation("הסרת ערוץ",
+        "להסיר את הערוץ " + quoteIsolated(findChannel(id).name) + "?\nרענון הדף מחזיר את ערוצי ברירת המחדל.",
+        "הסר ערוץ", () => removeSelectedOrOther(id));
 }
 
-function removeChannel(id) {
-    if (isMonitored(id)) return;
-
-    const channels = Channels.getAll();
+function removeSelectedOrOther(id) {
     const index = channels.findIndex(channel => channel.id === id);
-    const neighbor = channels[index + 1] || channels[index - 1] || null;
 
-    Channels.remove(id);
-    if (state.channelId === id) selectChannel(neighbor ? neighbor.id : null);
-    refreshChannels();
+    removeChannel(id);
+    if (state.channelId === id) {
+        const neighbor = channels[index] || channels[index - 1];
+        selectChannel(neighbor ? neighbor.id : null);
+    }
+    renderChannels(channels, state.channelId);
+    refreshTranscription();
+}
 
-    if (neighbor) {
-        focusChannel(neighbor.id, "[data-remove-channel]");
-    } else {
-        byId("addChannelButton").focus();
+// The channel being transcribed cannot be edited or removed.
+function isLocked(id) {
+    return isTranscriptionActive() && state.channelId === id;
+}
+
+
+/* ---------- Transcription ---------- */
+
+function isTranscriptionActive() {
+    return ["STARTING", "TRANSCRIBING", "STOPPING"].includes(state.transcription.status);
+}
+
+async function beginTranscription() {
+    const channel = findChannel(state.channelId);
+    if (channel === null || isTranscriptionActive()) return;
+
+    Object.assign(state.transcription, {
+        status: "STARTING",
+        error: "",
+        sessionNumber: state.transcription.sessionNumber + 1,
+        lastSegmentIndex: -1,
+        startedAt: null,
+        elapsedSeconds: 0
+    });
+    refreshTranscription();
+
+    try {
+        await startTranscription(channel, state.keywords);
+        receiveUpdates(state.transcription.sessionNumber);
+    } catch (error) {
+        setTranscriptionStatus("ERROR", error.message);
     }
 }
 
-function restoreRemovedChannels() {
-    Channels.restoreRemovedDefaults();
-    if (state.channelId === null) selectChannel(Channels.getAll()[0].id);
-    refreshChannels();
-    byId("channelDialog").close();
-    byId("addChannelButton").focus();
+// The backend finishes the segments that are already waiting, so updates continue until it is idle.
+async function endTranscription() {
+    if (state.transcription.status !== "TRANSCRIBING") return;
+    setTranscriptionStatus("STOPPING");
+
+    try {
+        await stopTranscription();
+    } catch (error) {
+        setTranscriptionStatus("ERROR", error.message);
+    }
 }
 
-function confirmRestoreOriginal() {
-    const { channelId } = state.channelForm;
-    const original = DEFAULT_CHANNELS.find(channel => channel.id === channelId);
+// Asks the backend for new segments again and again, until the transcription ends.
+async function receiveUpdates(sessionNumber) {
+    const isCurrent = () => isTranscriptionActive() && state.transcription.sessionNumber === sessionNumber;
+    if (!isCurrent()) return;
 
-    askConfirmation("שחזור הגדרות מקוריות",
-        "השם, הכתובת והלוגו של הערוץ " + quoteIsolated(original.name) + " יחזרו למצבם המקורי.",
-        "שחזר הגדרות", () => {
-            Channels.restoreOriginal(channelId);
-            byId("channelDialog").close();
-            refreshChannels();
-            focusChannel(channelId, "[data-edit-channel]");
-        });
+    try {
+        const updates = await fetchUpdates(state.transcription.lastSegmentIndex);
+        if (!isCurrent()) return;
+
+        updates.segments.forEach(addSegment);
+
+        // An answer that was sent before the stop request must not cancel "STOPPING".
+        const isLateAnswer = state.transcription.status === "STOPPING" && updates.status === "TRANSCRIBING";
+        if (!isLateAnswer) setTranscriptionStatus(updates.status, updates.error);
+    } catch (error) {
+        if (isCurrent()) setTranscriptionStatus("ERROR", error.message);
+    }
+
+    setTimeout(receiveUpdates, UPDATE_INTERVAL_MS, sessionNumber);
 }
 
-function focusChannel(id, selector) {
-    scrollToChannel(id);
-    findChannelCard(id).querySelector(selector).focus({ preventScroll: true });
+function setTranscriptionStatus(status, error = "") {
+    const transcription = state.transcription;
+
+    transcription.status = status;
+    transcription.error = error;
+    if (status === "TRANSCRIBING" && transcription.startedAt === null) transcription.startedAt = new Date();
+    if (!isTranscriptionActive() && transcription.startedAt !== null) addToHistory();
+
+    refreshTranscription();
 }
 
-function isMonitored(id) {
-    return isMonitoring() && state.channelId === id;
-}
+function addToHistory() {
+    const { startedAt, elapsedSeconds, sessionNumber } = state.transcription;
 
-let onConfirm = null;
-
-function askConfirmation(title, text, buttonLabel, action) {
-    onConfirm = action;
-    openConfirmation(title, text, buttonLabel);
-}
-
-
-/* ---------- Monitoring ---------- */
-
-function isMonitoring() {
-    return state.monitoring.status === "MONITORING";
-}
-
-function startMonitoring() {
-    if (service === null || state.channelId === null || isMonitoring()) return;
-
-    state.monitoring.status = "MONITORING";
-    state.monitoring.elapsedSeconds = 0;
-    refreshMonitoring();
-
-    service.startMonitoring(Channels.find(state.channelId), elapsedSeconds => {
-        state.monitoring.elapsedSeconds = elapsedSeconds;
-        updateMonitoringTime(elapsedSeconds);
+    state.history.unshift({
+        channelName: findChannel(state.channelId).name,
+        startedAt,
+        durationSeconds: elapsedSeconds,
+        detectionCount: state.detections.filter(item => item.segment.sessionNumber === sessionNumber).length
     });
+    state.transcription.startedAt = null;
 }
 
-// The final duration stays on screen until the next start.
-function stopMonitoring() {
-    if (!isMonitoring()) return;
+function updateElapsedTime() {
+    const transcription = state.transcription;
+    if (transcription.startedAt === null) return;
 
-    service.stopMonitoring();
-    state.monitoring.status = "IDLE";
-    refreshMonitoring();
+    transcription.elapsedSeconds = Math.floor((Date.now() - transcription.startedAt) / 1000);
+    renderElapsedTime(transcription.elapsedSeconds);
 }
 
 
-/* ---------- Monitoring assistant ---------- */
+/* ---------- Transcription results ---------- */
 
-function addChatMessage(sender, text) {
-    const message = { sender, text, time: new Date() };
+// received: { channelId, segmentIndex, startTimeMs, endTimeMs, text, processingTimeMs }
+function addSegment(received) {
+    const { sessionNumber } = state.transcription;
+    const id = [sessionNumber, received.channelId, received.segmentIndex].join("-");
+    if (state.segments.some(segment => segment.id === id)) return;
 
-    state.chatMessages.push(message);
-    appendChatMessage(message);
+    const segment = { ...received, id, sessionNumber, order: state.segments.length };
+
+    state.segments.push(segment);
+    state.transcription.lastSegmentIndex = Math.max(state.transcription.lastSegmentIndex, segment.segmentIndex);
+    addDetections(segment, state.keywords);
+
+    if (segment.channelId === state.channelId) {
+        appendTranscriptSegment(segment, state.keywords, findChannel(state.channelId));
+        renderSegments(getSelectedSegments());
+        refreshDetections();
+    }
 }
+
+// A keyword counts once per segment. This runs when a segment or a keyword is added
+// and never while drawing, so drawing again cannot change the count.
+function addDetections(segment, keywords) {
+    for (const term of findKeywords(segment.text, keywords)) {
+        const id = segment.id + "-" + term.toLowerCase();
+
+        if (!state.detections.some(detection => detection.id === id)) {
+            state.detections.push({ id, term, segment });
+        }
+    }
+    state.detections.sort((a, b) => b.segment.order - a.segment.order);
+}
+
+
+/* ---------- Monitoring assistant and keywords ---------- */
 
 function sendChatMessage(text) {
     if (text.trim() === "") return;
 
-    addChatMessage("user", text.trim());
-    addChatMessage("assistant", trackKeywords(text));
+    appendChatMessage("user", text.trim());
+    appendChatMessage("assistant", addKeywords(text));
 }
 
-// Adds every new expression in the text and returns a reply that describes the result.
+// Adds every new keyword in the text and returns a reply that describes the result.
 // This is plain text splitting, not language understanding.
-function trackKeywords(text) {
+function addKeywords(text) {
     const added = [];
     const existing = [];
     const tooLong = [];
@@ -313,16 +315,18 @@ function trackKeywords(text) {
     for (const keyword of splitKeywords(text)) {
         if (keyword.length > MAX_KEYWORD_LENGTH) {
             tooLong.push(keyword.slice(0, 30) + "...");
-        } else if (includesKeyword(added, keyword)) {
-            continue;       // Written twice in the same message.
         } else if (includesKeyword(state.keywords, keyword)) {
             existing.push(keyword);
-        } else {
+        } else if (!includesKeyword(added, keyword)) {
             added.push(keyword);
         }
     }
 
-    if (added.length > 0) updateKeywords([...state.keywords, ...added]);
+    if (added.length > 0) {
+        state.keywords.push(...added);
+        state.segments.forEach(segment => addDetections(segment, added));
+        refreshKeywords();
+    }
 
     const reply = [];
     if (added.length > 0) reply.push("הוספתי למעקב: " + quoteList(added) + ".");
@@ -332,170 +336,36 @@ function trackKeywords(text) {
     return reply.join("\n") || "לא מצאתי ביטוי להוספה. אפשר לכתוב מילה, ביטוי או משפט.";
 }
 
-// Commas and new lines separate expressions. Repeated spaces are collapsed,
-// so the same phrase is always stored the same way.
-function splitKeywords(text) {
-    return text
-        .split(/[,\n]/)
-        .map(part => part.trim().replace(/\s+/g, " "))
-        .filter(part => part !== "");
-}
-
-function includesKeyword(keywords, keyword) {
-    return keywords.some(existing => existing.toLowerCase() === keyword.toLowerCase());
-}
-
-// The invisible isolation marks keep English expressions in place inside a Hebrew sentence.
-function quoteList(keywords) {
-    return keywords.map(keyword => quoteIsolated("\"" + keyword + "\"")).join(", ");
-}
-
-function quoteIsolated(text) {
-    return "\u2068" + text + "\u2069";
-}
-
-
-/* ---------- Tracked expressions ---------- */
-
+// Detections that were already found stay in the list.
 function removeKeyword(keyword) {
-    updateKeywords(state.keywords.filter(existing => existing !== keyword));
-    addChatMessage("assistant", "הסרתי מהמעקב: " + quoteList([keyword]) + ".");
-    byId("keywordSummary").focus();
+    state.keywords = state.keywords.filter(existing => existing !== keyword);
+    refreshKeywords();
+    appendChatMessage("assistant", "הסרתי מהמעקב: " + quoteList([keyword]) + ".");
 }
 
-function updateKeywords(keywords) {
-    state.keywords = keywords;
-    saveKeywords();
+function refreshKeywords() {
     renderKeywords(state.keywords);
     refreshTranscript();
-}
-
-// localStorage may be blocked or hold invalid content. The page must work either way.
-function loadKeywords() {
-    try {
-        const saved = JSON.parse(localStorage.getItem(KEYWORDS_STORAGE_KEY));
-
-        if (Array.isArray(saved)) {
-            return saved.filter(item => typeof item === "string" && item.trim() !== "");
-        }
-    } catch (error) {
-        console.warn("Saved keywords are unavailable.", error);
-    }
-
-    return [...data.keywords];
-}
-
-function saveKeywords() {
-    try {
-        localStorage.setItem(KEYWORDS_STORAGE_KEY, JSON.stringify(state.keywords));
-    } catch (error) {
-        console.warn("Keywords could not be saved.", error);
-    }
+    refreshDetections();
 }
 
 
-/* ---------- Tabs ---------- */
+/* ---------- Tabs, detections and filter ---------- */
 
 function selectTab(tabName) {
     state.activeTab = tabName;
     renderTabs(state.activeTab);
 }
 
-function showInTranscript(entryId) {
-    selectTab("transcript");
-    showTranscriptEntry(entryId);
-}
-
-
-/* ---------- Audio player ---------- */
-
-// Selecting a segment also stops the one that was playing. null selects nothing.
-function selectSegment(index) {
-    if (service !== null) service.pause();
-
-    state.player = { segmentIndex: index, position: 0, isPlaying: false };
-    renderSelectedSegment(index === null ? null : findSegment(index));
-    updatePlayback(state.player);
-}
-
-function canPlay(index) {
-    const segment = findSegment(index);
-    return service !== null && segment !== undefined && segment.audioAvailable;
-}
-
-function togglePlayback(index) {
-    if (!canPlay(index)) return;
-
-    if (state.player.isPlaying && state.player.segmentIndex === index) {
-        pausePlayback();
-        return;
-    }
-
-    if (state.player.segmentIndex !== index) selectSegment(index);
-    startPlayback();
-}
-
-function startPlayback() {
-    const player = state.player;
-    const duration = findSegment(player.segmentIndex).durationSeconds;
-
-    if (player.position >= duration) player.position = 0;
-    player.isPlaying = true;
-    updatePlayback(player);
-
-    service.play(player.position, duration,
-        position => {
-            player.position = position;
-            updatePlayback(player);
-        },
-        () => {
-            player.isPlaying = false;
-            updatePlayback(player);
-        });
-}
-
-function pausePlayback() {
-    service.pause();
-    state.player.isPlaying = false;
-    updatePlayback(state.player);
-}
-
-function seekPlayback(index, position) {
-    if (!canPlay(index)) return;
-    if (state.player.segmentIndex !== index) selectSegment(index);
-
-    const duration = findSegment(index).durationSeconds;
-    state.player.position = Math.min(Math.max(position, 0), duration);
-
-    // Restart from the new position, or just show it when paused.
-    if (state.player.isPlaying && state.player.position < duration) {
-        startPlayback();
-    } else {
-        pausePlayback();
-    }
-}
-
-function skipPlayback(index, seconds) {
-    const position = state.player.segmentIndex === index ? state.player.position : 0;
-    seekPlayback(index, position + seconds);
-}
-
-
-/* ---------- Detections ---------- */
-
 function toggleDetection(id) {
     state.activeDetectionId = state.activeDetectionId === id ? null : id;
     refreshDetections();
     refreshTranscript();
-
-    // The cards were redrawn, so return the keyboard focus to the same one.
-    const toggles = [...document.querySelectorAll("[data-toggle-detection]")];
-    toggles.find(toggle => toggle.dataset.toggleDetection === id).focus();
+    focusDetection(id);
 }
 
 function clearFilter() {
     state.filter = { term: "", text: "" };
-    byId("filterTerm").value = "";
     byId("filterText").value = "";
 }
 
@@ -505,13 +375,19 @@ function clearFilter() {
 function registerEvents() {
     registerChannelEvents();
     registerChannelFormEvents();
-    registerUrlHelpEvents();
-    registerMonitoringEvents();
     registerChatEvents();
     registerTabEvents();
-    registerPlayerEvents();
     registerDetectionEvents();
     registerHistoryEvents();
+
+    byId("retryButton").addEventListener("click", playSelectedChannel);
+    byId("transcriptionButton").addEventListener("click", () => {
+        if (isTranscriptionActive()) {
+            endTranscription();
+        } else {
+            beginTranscription();
+        }
+    });
 }
 
 function registerChannelEvents() {
@@ -522,112 +398,26 @@ function registerChannelEvents() {
         const button = event.target.closest("button");
         if (button === null) return;
 
-        if (button.dataset.editChannel) openEditChannel(button.dataset.editChannel);
+        if (button.dataset.editChannel) openForm(button.dataset.editChannel);
         if (button.dataset.removeChannel) confirmRemoveChannel(button.dataset.removeChannel);
     });
     list.addEventListener("scroll", updateChannelScroll);
     new ResizeObserver(updateChannelScroll).observe(list);
 
-    byId("addChannelButton").addEventListener("click", openAddChannel);
-    byId("missingUrlButton").addEventListener("click", () => {
-        openEditChannel(state.channelId);
-        byId("channelUrl").focus();
-    });
-    for (const button of document.querySelectorAll("[data-restore-defaults]")) {
-        button.addEventListener("click", restoreRemovedChannels);
-    }
+    byId("addChannelButton").addEventListener("click", () => openForm(null));
 }
 
 function registerChannelFormEvents() {
     const dialog = byId("channelDialog");
-    const file = byId("channelLogoFile");
 
     byId("channelForm").addEventListener("submit", event => {
         event.preventDefault();
         submitChannelForm();
     });
-    byId("channelName").addEventListener("input", () => {
-        showFieldError("channelName", "");
-        refreshChannelForm();
-    });
-    byId("channelUrl").addEventListener("input", () => {
-        showFieldError("channelUrl", "");
-        refreshChannelForm();
-    });
-    byId("logoChoose").addEventListener("click", () => file.click());
-    byId("logoRemove").addEventListener("click", removeLogo);
-    file.addEventListener("change", () => {
-        if (file.files.length > 0) chooseLogo(file.files[0]);
-        file.value = "";        // Allows choosing the same file again.
-    });
-
-    byId("restoreOriginalButton").addEventListener("click", confirmRestoreOriginal);
+    byId("channelForm").addEventListener("input", event => showFieldError(event.target.id, ""));
     byId("channelFormClose").addEventListener("click", () => dialog.close());
     byId("channelFormCancel").addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => {
-        hideUrlHelp();
-        byId("channelUrl").value = "";      // Do not leave an address in the hidden form.
-    });
-
     byId("confirmCancel").addEventListener("click", () => byId("confirmDialog").close());
-    byId("confirmAccept").addEventListener("click", () => {
-        byId("confirmDialog").close();
-        onConfirm();
-    });
-}
-
-// Hovering or focusing the icon opens the help until the pointer or focus leaves.
-// A click or tap keeps it open until Escape, another click, or a click outside.
-function registerUrlHelpEvents() {
-    const button = byId("urlHelpButton");
-    const help = byId("urlHelp");
-    let isPinned = false;
-
-    const hide = () => {
-        isPinned = false;
-        hideUrlHelp();
-    };
-    // The short delay lets the pointer travel from the icon to the help itself.
-    const hideAfterLeaving = () => setTimeout(() => {
-        if (!isPinned && !button.matches(":hover, :focus-visible") && !help.matches(":hover")) hide();
-    }, 150);
-
-    button.addEventListener("pointerenter", event => {
-        if (event.pointerType === "mouse") showUrlHelp();
-    });
-    button.addEventListener("pointerleave", hideAfterLeaving);
-    help.addEventListener("pointerleave", hideAfterLeaving);
-    button.addEventListener("focus", () => {
-        if (button.matches(":focus-visible")) showUrlHelp();
-    });
-    button.addEventListener("blur", () => {
-        if (!help.matches(":hover")) hide();
-    });
-    button.addEventListener("click", () => {
-        if (isPinned) {
-            hide();
-        } else {
-            isPinned = true;
-            showUrlHelp();
-        }
-    });
-
-    document.addEventListener("pointerdown", event => {
-        if (isUrlHelpOpen() && !help.contains(event.target) && !button.contains(event.target)) hide();
-    });
-    // Handled before the dialog sees it, so the first Escape closes only the help.
-    document.addEventListener("keydown", event => {
-        if (event.key === "Escape" && isUrlHelpOpen()) {
-            event.preventDefault();
-            hide();
-        }
-    });
-    window.addEventListener("resize", hide);
-    byId("channelFormBody").addEventListener("scroll", hide);
-}
-
-function registerMonitoringEvents() {
-    byId("monitorButton").addEventListener("click", () => isMonitoring() ? stopMonitoring() : startMonitoring());
 }
 
 function registerChatEvents() {
@@ -669,34 +459,15 @@ function registerTabEvents() {
     }
 }
 
-// Players appear both in detection cards and in the segments tab,
-// so one listener on the page handles all of them.
-function registerPlayerEvents() {
-    document.addEventListener("click", event => {
-        const button = event.target.closest("button");
-        if (button === null) return;
-
-        const { playSegment, skipSegment, selectSegment: rowSegment, showEntry, showSegment } = button.dataset;
-
-        if (playSegment) togglePlayback(Number(playSegment));
-        if (skipSegment) skipPlayback(Number(skipSegment), button.dataset.direction * SKIP_SECONDS);
-        if (rowSegment) {
-            const index = Number(rowSegment);
-            selectSegment(state.player.segmentIndex === index ? null : index);
-        }
-        if (showEntry) showInTranscript(showEntry);
-        if (showSegment) {
-            const entry = forSelectedChannel(data.transcript).find(item => item.segmentIndex === Number(showSegment));
-            if (entry) showInTranscript(entry.id);
-        }
-    });
-    document.addEventListener("input", event => {
-        const { seekSegment } = event.target.dataset;
-        if (seekSegment) seekPlayback(Number(seekSegment), Number(event.target.value));
-    });
-}
-
 function registerDetectionEvents() {
+    // "Show in transcript" links appear in the detection cards and in the segments tab.
+    document.addEventListener("click", event => {
+        const link = event.target.closest("[data-show-segment]");
+        if (link === null) return;
+
+        selectTab("transcript");
+        showTranscriptSegment(link.dataset.showSegment);
+    });
     byId("detectionList").addEventListener("click", event => {
         const toggle = event.target.closest("[data-toggle-detection]");
         if (toggle) toggleDetection(toggle.dataset.toggleDetection);
@@ -721,7 +492,7 @@ function registerHistoryEvents() {
     const dialog = byId("historyDialog");
 
     byId("historyButton").addEventListener("click", () => {
-        renderHistory(data.history, USE_SAMPLE_DATA);
+        renderHistory(state.history);
         dialog.showModal();     // The browser handles Escape and returns the focus.
     });
     byId("historyClose").addEventListener("click", () => dialog.close());
@@ -733,18 +504,11 @@ function registerHistoryEvents() {
 
 /* ---------- Startup ---------- */
 
-// The channel from the previous visit, if it still exists.
-function findStartupChannelId() {
-    const channels = Channels.getAll();
-    const selected = Channels.find(Channels.loadSelectedId()) || channels[0];
-
-    return selected ? selected.id : null;
-}
-
 registerEvents();
+initPlayer(renderPlayerStatus);
+setInterval(updateElapsedTime, 1000);
 renderKeywords(state.keywords);
 renderTabs(state.activeTab);
-selectChannel(findStartupChannelId());
-refreshChannels();
-scrollToChannel(state.channelId);
-addChatMessage("assistant", "שלום, מה תרצה שאחפש בשידור?");
+renderChannels(channels, channels[0].id);
+selectChannel(channels[0].id);
+appendChatMessage("assistant", "שלום, מה תרצה שאחפש בשידור?");

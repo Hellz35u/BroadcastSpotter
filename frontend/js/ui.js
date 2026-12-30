@@ -71,13 +71,9 @@ function twoDigits(number) {
 
 // 222 -> "00:03:42"
 function formatElapsed(totalSeconds) {
-    const hours = Math.floor(totalSeconds / 3600);
-    return twoDigits(hours) + ":" + formatDuration(totalSeconds % 3600);
-}
+    const seconds = Math.floor(totalSeconds);
 
-// 10 -> "00:10"
-function formatDuration(totalSeconds) {
-    return twoDigits(Math.floor(totalSeconds / 60)) + ":" + twoDigits(Math.floor(totalSeconds % 60));
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(twoDigits).join(":");
 }
 
 // Date -> "21:45"
@@ -86,34 +82,28 @@ function formatClock(date) {
 }
 
 
-/* ---------- Term highlighting ---------- */
-
-// Builds one pattern that finds any of the terms as whole words.
-// Hebrew attaches short words to the next one, so "לבנק ישראל" also matches "בנק ישראל".
-function createTermPattern(terms) {
-    const alternatives = [...terms]
-        .sort((a, b) => b.length - a.length)    // Prefer the longest matching phrase.
-        .map(term => term
-            .replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
-            .replace(/\s+/g, "\\s+"))
-        .join("|");
-
-    return new RegExp("(?<![\\p{L}\\p{N}])([ובלהמשכ]{0,3})(" + alternatives + ")(?![\\p{L}\\p{N}])", "giu");
-}
+/* ---------- Highlighting and quoting ---------- */
 
 function appendHighlightedText(parent, text, terms, className) {
     let position = 0;
 
     if (terms.length > 0) {
-        for (const match of text.matchAll(createTermPattern(terms))) {
-            const termStart = match.index + match[1].length;
-
-            parent.append(text.slice(position, termStart), createElement("mark", className, match[2]));
-            position = termStart + match[2].length;
+        for (const match of text.matchAll(createKeywordPattern(terms))) {
+            parent.append(text.slice(position, match.index), createElement("mark", className, match[0]));
+            position = match.index + match[0].length;
         }
     }
 
     parent.append(text.slice(position));
+}
+
+// The invisible isolation marks keep English text in place inside a Hebrew sentence.
+function quoteIsolated(text) {
+    return "\u2068" + text + "\u2069";
+}
+
+function quoteList(keywords) {
+    return keywords.map(keyword => quoteIsolated("\"" + keyword + "\"")).join(", ");
 }
 
 
@@ -136,18 +126,17 @@ function createChannelCard(channel, isSelected) {
     const remove = createIconButton("channel__action channel__action--remove", "trash", "הסרת הערוץ " + channel.name);
 
     card.dataset.channel = channel.id;
-    label.title = channel.name;
+    label.title = getChannelTitle(channel);
 
     input.type = "radio";
     input.name = "channel";
     input.value = channel.id;
     input.checked = isSelected;
-    input.setAttribute("aria-label", channel.name + (channel.isUrlMissing ? ", חסרה כתובת שידור" : ""));
+    input.setAttribute("aria-label", getChannelTitle(channel));
 
     check.append(createIcon("check"));
     renderLogo(face, channel);
     face.append(check);
-    if (channel.isUrlMissing) face.append(createElement("span", "channel__missing", "חסרה כתובת"));
     label.append(input, face);
 
     // Outside the label, so clicking them never selects the channel.
@@ -162,7 +151,7 @@ function createChannelCard(channel, isSelected) {
 // Shows the name, and replaces it with the logo only after the logo has loaded.
 // This way a missing file never shows a broken image.
 function renderLogo(container, channel) {
-    const name = createChannelName(channel.name);
+    const name = createChannelName(channel);
     container.replaceChildren(name);
 
     if (channel.logo === null) return;
@@ -175,33 +164,39 @@ function renderLogo(container, channel) {
     logo.src = channel.logo;
 }
 
-// Text used in place of a logo. A trailing number gets the accent color.
-function createChannelName(name) {
+// Text used in place of a logo. The channel number gets the accent color.
+function createChannelName(channel) {
+    const title = getChannelTitle(channel);
+    const number = String(channel.number);
     const element = createElement("span", "channel__name");
-    const parts = name.match(/^(.*\S)\s+(\d+)$/);
 
     element.dir = "auto";
-    element.classList.toggle("channel__name--long", name.length > 10);
+    element.classList.toggle("channel__name--long", title.length > 10);
 
-    if (parts) {
-        element.append(parts[1] + " ", createElement("span", "channel__number", parts[2]));
+    if (title.endsWith(" " + number)) {
+        element.append(title.slice(0, -number.length), createElement("span", "channel__number", number));
     } else {
-        element.textContent = name;
+        element.textContent = title;
     }
 
     return element;
 }
 
-// Only one channel can be monitored. Until it stops, the selection is locked
-// and the monitored channel cannot be edited or removed. null unlocks everything.
-function lockChannels(monitoredId) {
-    for (const card of byId("channelList").children) {
-        const isMonitored = card.dataset.channel === monitoredId;
+// "BBC" with number 50 -> "BBC 50". Names that already include the number stay as they are.
+function getChannelTitle(channel) {
+    return channel.name.includes(channel.number) ? channel.name : channel.name + " " + channel.number;
+}
 
-        card.querySelector("input").disabled = monitoredId !== null;
+// Only one channel can be transcribed. Until it stops, the selection is locked
+// and that channel cannot be edited or removed. null unlocks everything.
+function lockChannels(activeId) {
+    for (const card of byId("channelList").children) {
+        const isActive = card.dataset.channel === activeId;
+
+        card.querySelector("input").disabled = activeId !== null;
         for (const button of card.querySelectorAll(".channel__action")) {
-            button.disabled = isMonitored;
-            button.title = isMonitored ? "יש לעצור את הניטור לפני עריכה או הסרה" : "";
+            button.disabled = isActive;
+            button.title = isActive ? "יש לעצור את התמלול לפני עריכה או הסרה" : "";
         }
     }
 }
@@ -225,39 +220,41 @@ function updateChannelScroll() {
     list.classList.toggle("channels__list--more-after", hidden > 1 && scrolled < hidden - 1);
 }
 
-function renderChannelNotices(removedDefaultCount, hasUnsavedChanges) {
-    for (const button of document.querySelectorAll("[data-restore-defaults]")) {
-        button.hidden = removedDefaultCount === 0;
-        button.textContent = "שחזור ערוצי ברירת המחדל (" + removedDefaultCount + ")";
-    }
-    byId("unsavedNotice").hidden = !hasUnsavedChanges;
-}
-
-
 /* ---------- Channel form ---------- */
 
 // channel is null when adding a new one.
 function openChannelForm(channel) {
-    const isEditing = channel !== null;
+    const values = channel || { name: "", number: "", streamUrl: "", logo: null };
 
-    byId("channelFormTitle").textContent = isEditing ? "עריכת ערוץ" : "הוספת ערוץ חדש";
-    byId("channelFormSubmit").textContent = isEditing ? "שמור שינויים" : "הוסף ערוץ";
-    byId("channelName").value = isEditing ? channel.name : "";
-    byId("channelUrl").value = isEditing && channel.streamUrl ? channel.streamUrl : "";
-    byId("channelSaveUrl").checked = isEditing && channel.isUrlSaved;
-    byId("channelLogoFile").value = "";
-    byId("restoreDefaultsRow").hidden = isEditing;
-    byId("restoreOriginalButton").hidden = !isEditing || !channel.isModified;
+    byId("channelFormTitle").textContent = channel ? "עריכת ערוץ" : "הוספת ערוץ";
+    byId("channelName").value = values.name;
+    byId("channelNumber").value = values.number;
+    byId("channelUrl").value = values.streamUrl;
+    byId("channelLogo").value = values.logo || "";
 
-    renderChannelErrors({});
+    showChannelErrors({});
     byId("channelDialog").showModal();
     byId("channelName").focus();
 }
 
-function renderChannelErrors(errors) {
+function readChannelForm() {
+    return {
+        name: byId("channelName").value,
+        number: byId("channelNumber").value,
+        streamUrl: byId("channelUrl").value,
+        logo: byId("channelLogo").value
+    };
+}
+
+// Also moves the focus to the first invalid field.
+function showChannelErrors(errors) {
     showFieldError("channelName", errors.name);
+    showFieldError("channelNumber", errors.number);
     showFieldError("channelUrl", errors.streamUrl);
-    showFieldError("channelLogoFile", errors.logo);
+    showFieldError("channelLogo", errors.logo);
+
+    const firstInvalid = byId("channelForm").querySelector("[aria-invalid='true']");
+    if (firstInvalid) firstInvalid.focus();
 }
 
 // Each field has an error element named after it, for example channelNameError.
@@ -266,96 +263,63 @@ function showFieldError(fieldId, message) {
     byId(fieldId).setAttribute("aria-invalid", String(Boolean(message)));
 }
 
-function renderLogoPreview(channel) {
-    const hasLogo = channel.logo !== null;
-
-    renderLogo(byId("logoPreview"), { ...channel, name: channel.name.trim() || "שם הערוץ" });
-    byId("logoChoose").textContent = hasLogo ? "החלפת תמונה" : "בחירת תמונה";
-    byId("logoRemove").hidden = !hasLogo;
-}
-
-function renderUrlSaving(isSensitive) {
-    const checkbox = byId("channelSaveUrl");
-
-    checkbox.disabled = isSensitive;
-    if (isSensitive) checkbox.checked = false;
-    byId("sensitiveUrlNote").hidden = !isSensitive;
-}
-
-function openConfirmation(title, text, buttonLabel) {
+function openConfirmation(title, text, buttonLabel, onAccept) {
     byId("confirmTitle").textContent = title;
     byId("confirmText").textContent = text;
     byId("confirmAccept").textContent = buttonLabel;
+    byId("confirmAccept").onclick = () => {
+        byId("confirmDialog").close();
+        onAccept();
+    };
     byId("confirmDialog").showModal();
     byId("confirmCancel").focus();
 }
 
 
-/* ---------- Stream URL help ---------- */
+/* ---------- Live video ---------- */
 
-function isUrlHelpOpen() {
-    return byId("urlHelp").matches(":popover-open");
+// channel is null when the list is empty.
+function renderPlayerChannel(channel) {
+    const logo = byId("playerLogo");
+
+    byId("playerChannel").textContent = channel ? getChannelTitle(channel) : "לא נבחר ערוץ";
+
+    logo.hidden = true;
+    logo.onload = () => logo.hidden = false;     // A missing image is never shown.
+    logo.classList.toggle("player__logo--plate", channel !== null && channel.lightBackground);
+    logo.removeAttribute("src");
+    if (channel && channel.logo) logo.src = channel.logo;
 }
 
-function showUrlHelp() {
-    const MARGIN = 8;
-    const help = byId("urlHelp");
-    const button = byId("urlHelpButton");
+const PLAYER_MESSAGES = {
+    EMPTY: "אין ערוץ להצגה",
+    LOADING: "טוען שידור...",
+    ERROR: "לא ניתן לנגן את השידור. אפשר לנסות שוב או לבחור ערוץ אחר."
+};
 
-    help.style.maxHeight = "";
-    if (!isUrlHelpOpen()) help.showPopover();
-    button.setAttribute("aria-expanded", "true");
-
-    const anchor = button.getBoundingClientRect();
-    const box = help.getBoundingClientRect();
-    const spaceBelow = innerHeight - anchor.bottom - 2 * MARGIN;
-    const spaceAbove = anchor.top - 2 * MARGIN;
-    const spaceLeft = anchor.left - 2 * MARGIN;
-
-    // Below the icon, or to its left when the screen is too short. If neither has
-    // room, the larger side is used and the content scrolls. The icon is never covered.
-    let top = anchor.bottom + MARGIN;
-    let left = anchor.left + anchor.width / 2 - box.width / 2;
-
-    if (box.height > spaceBelow) {
-        if (box.width <= spaceLeft && box.height <= innerHeight - 2 * MARGIN) {
-            top = anchor.top;
-            left = anchor.left - MARGIN - box.width;
-        } else {
-            const height = Math.min(box.height, Math.max(spaceBelow, spaceAbove));
-
-            help.style.maxHeight = height + "px";
-            if (spaceAbove > spaceBelow) top = anchor.top - MARGIN - height;
-        }
-    }
-
-    const height = help.getBoundingClientRect().height;
-    help.style.top = clamp(top, MARGIN, innerHeight - height - MARGIN) + "px";
-    help.style.left = clamp(left, MARGIN, innerWidth - box.width - MARGIN) + "px";
-}
-
-function hideUrlHelp() {
-    if (isUrlHelpOpen()) byId("urlHelp").hidePopover();
-    byId("urlHelpButton").setAttribute("aria-expanded", "false");
-}
-
-function clamp(value, min, max) {
-    return Math.max(min, Math.min(value, max));
+// status is one of the values listed in player.js.
+function renderPlayerStatus(status) {
+    byId("playerOverlay").hidden = !(status in PLAYER_MESSAGES);
+    byId("playerOverlay").dataset.status = status;
+    byId("playerMessage").textContent = PLAYER_MESSAGES[status] || "";
+    byId("retryButton").hidden = status !== "ERROR";
+    byId("liveBadge").hidden = status !== "PLAYING";
 }
 
 
 /* ---------- Monitoring assistant ---------- */
 
-function appendChatMessage(message) {
+// sender is "user" or "assistant".
+function appendChatMessage(sender, message) {
     const list = byId("chatMessages");
-    const row = createElement("li", "message message--" + message.sender);
-    const text = createElement("p", "message__text", message.text);
+    const row = createElement("li", "message message--" + sender);
+    const text = createElement("p", "message__text", message);
 
     text.dir = "auto";      // Hebrew and English messages each follow their own direction.
     row.append(
-        createElement("span", "visually-hidden", message.sender === "user" ? "אני:" : "עוזר הניטור:"),
+        createElement("span", "visually-hidden", sender === "user" ? "אני:" : "עוזר הניטור:"),
         text,
-        createLtrText("message__time", formatClock(message.time))
+        createLtrText("message__time", formatClock(new Date()))
     );
 
     list.append(row);
@@ -390,52 +354,41 @@ function renderKeywords(keywords) {
 }
 
 
-/* ---------- Monitoring toolbar ---------- */
+/* ---------- Transcription toolbar ---------- */
 
 // "tone" selects the color in CSS. "active" decides between the start and stop button.
-const MONITORING_VIEWS = {
-    IDLE:       { label: "לא פעיל",  tone: "idle",    active: false },
-    CONNECTING: { label: "מתחבר...", tone: "pending", active: true },
-    MONITORING: { label: "מנטר",     tone: "live",    active: true },
-    STOPPING:   { label: "עוצר...",  tone: "pending", active: true },
-    ERROR:      { label: "שגיאה",    tone: "error",   active: false }
+const TRANSCRIPTION_VIEWS = {
+    IDLE:         { label: "לא פעיל", tone: "idle",    active: false },
+    STARTING:     { label: "מתחיל...", tone: "pending", active: true },
+    TRANSCRIBING: { label: "מתמלל",   tone: "live",    active: true },
+    STOPPING:     { label: "עוצר...", tone: "pending", active: true },
+    ERROR:        { label: "שגיאה",   tone: "error",   active: false }
 };
 
 // channel is null when the list is empty.
-function renderMonitoring(monitoring, channel, isSampleData) {
-    const view = MONITORING_VIEWS[monitoring.status];
-    const button = byId("monitorButton");
-    const badge = byId("feedBadge");
-    const isLive = monitoring.status === "MONITORING" && !isSampleData;
+function renderTranscription(transcription, channel) {
+    const view = TRANSCRIPTION_VIEWS[transcription.status];
+    const button = byId("transcriptionButton");
 
     byId("monitoring").dataset.tone = view.tone;
-    byId("monitoringLabel").textContent = view.label;
-    byId("selectedChannel").textContent = channel ? channel.name : "לא נבחר ערוץ";
-    byId("demoLabel").hidden = !isSampleData;
-    updateMonitoringTime(monitoring.elapsedSeconds);
+    byId("transcriptionLabel").textContent = view.label;
+    byId("transcriptionError").textContent = transcription.error;
+    byId("selectedChannel").textContent = channel ? getChannelTitle(channel) : "לא נבחר ערוץ";
+    renderElapsedTime(transcription.elapsedSeconds);
 
     button.classList.toggle("monitor-button--stop", view.active);
     button.replaceChildren(
         createIcon(view.active ? "stop" : "play"),
-        view.active ? "עצור ניטור" : "התחל ניטור"
+        view.active ? "עצור תמלול" : "התחל לתמלל"
     );
-    button.disabled = !monitoring.available || channel === null || monitoring.status === "STOPPING";
-    button.title = "";
-    if (!monitoring.available) button.title = "הניטור יופעל לאחר החיבור לשרת";
-    if (channel === null) button.title = "יש להוסיף ערוץ כדי להתחיל בניטור";
+    button.disabled = channel === null || ["STARTING", "STOPPING"].includes(transcription.status);
 
     lockChannels(view.active ? channel.id : null);
     byId("channelHint").hidden = !view.active;
-    byId("missingUrlButton").hidden = view.active || channel === null || !channel.isUrlMissing;
-
-    // The red LIVE badge is reserved for a real broadcast.
-    badge.hidden = !isLive && !isSampleData;
-    badge.textContent = isLive ? "LIVE" : "נתוני דוגמה";
-    badge.classList.toggle("badge--live", isLive);
 }
 
-function updateMonitoringTime(elapsedSeconds) {
-    byId("monitoringTime").textContent = formatElapsed(elapsedSeconds);
+function renderElapsedTime(elapsedSeconds) {
+    byId("transcriptionTime").textContent = formatElapsed(elapsedSeconds);
 }
 
 
@@ -454,41 +407,70 @@ function renderTabs(activeTab) {
 
 /* ---------- Transcript ---------- */
 
-function renderTranscript(entries, keywords, activeDetection) {
+function renderTranscript(segments, keywords, channel, activeSegmentId) {
     const panel = byId("transcriptPanel");
 
-    if (entries.length === 0) {
+    byId("segmentCount").textContent = segments.length;
+
+    if (segments.length === 0) {
         panel.replaceChildren(createEmptyState("wave", "אין תמלול להצגה", "התמלול יופיע כאן כאשר יתקבלו נתונים מהערוץ שנבחר."));
         return;
     }
 
-    // Follow new entries, unless the user scrolled up to read older ones.
-    const distanceFromEnd = panel.scrollHeight - panel.scrollTop - panel.clientHeight;
-    const shouldFollow = distanceFromEnd < 60;
     const previousScroll = panel.scrollTop;
     const list = createElement("ol", "transcript");
 
-    for (const entry of entries) {
-        const isActive = activeDetection !== null && activeDetection.transcriptId === entry.id;
-        const row = createElement("li", "transcript__row");
-        const text = createElement("p", "transcript__text");
-
-        row.dataset.entryId = entry.id;
-        row.tabIndex = -1;      // Lets showTranscriptEntry() move the focus here.
-        row.classList.toggle("transcript__row--active", isActive);
-
-        appendHighlightedText(text, entry.text, keywords, "match");
-        row.append(createLtrText("transcript__time", entry.time), text);
-        list.append(row);
-    }
-
+    list.append(...segments.map(segment => createTranscriptRow(segment, keywords, channel, segment.id === activeSegmentId)));
     panel.replaceChildren(list);
-    panel.scrollTop = shouldFollow ? panel.scrollHeight : previousScroll;
+    panel.scrollTop = previousScroll;
 }
 
-function showTranscriptEntry(entryId) {
+// Adds one new segment below the existing ones.
+function appendTranscriptSegment(segment, keywords, channel) {
+    const panel = byId("transcriptPanel");
+    const list = panel.querySelector(".transcript");
+
+    if (list === null) {
+        renderTranscript([segment], keywords, channel, null);
+        return;
+    }
+
+    // Follow new segments, unless the user scrolled up to read older ones.
+    const shouldFollow = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 60;
+
+    list.append(createTranscriptRow(segment, keywords, channel, false));
+    byId("segmentCount").textContent = list.children.length;
+    if (shouldFollow) panel.scrollTop = panel.scrollHeight;
+}
+
+function createTranscriptRow(segment, keywords, channel, isActive) {
+    const row = createElement("li", "transcript__row");
+    const details = createElement("div", "transcript__details");
+    const text = createElement("p", "transcript__text");
+
+    row.dataset.segment = segment.id;
+    row.tabIndex = -1;      // Lets showTranscriptSegment() move the focus here.
+    row.classList.toggle("transcript__row--active", isActive);
+
+    details.append(
+        createLtrText("transcript__time", formatElapsed(segment.startTimeMs / 1000)),
+        createElement("span", "transcript__channel", getChannelTitle(channel))
+    );
+
+    text.dir = "auto";
+    if (segment.text.trim() === "") {
+        text.append(createElement("span", "transcript__silence", "(ללא דיבור)"));
+    } else {
+        appendHighlightedText(text, segment.text, keywords, "match");
+    }
+
+    row.append(details, text);
+    return row;
+}
+
+function showTranscriptSegment(segmentId) {
     const rows = [...byId("transcriptPanel").querySelectorAll(".transcript__row")];
-    const row = rows.find(item => item.dataset.entryId === entryId);
+    const row = rows.find(item => item.dataset.segment === segmentId);
 
     if (row) {
         row.scrollIntoView({ block: "center" });
@@ -503,7 +485,7 @@ function renderSegments(segments) {
     const panel = byId("segmentsPanel");
 
     if (segments.length === 0) {
-        panel.replaceChildren(createEmptyState("wave", "אין מקטעי שמע", "מקטעים שיופקו מהשידור יופיעו כאן."));
+        panel.replaceChildren(createEmptyState("wave", "אין מקטעי שמע", "מקטעים שיתומללו מהשידור יופיעו כאן."));
         return;
     }
 
@@ -512,182 +494,35 @@ function renderSegments(segments) {
     // Newest first.
     for (const segment of [...segments].reverse()) {
         const row = createElement("li", "segment");
-        const header = createElement("div", "segment__header");
-        const select = createElement("button", "segment__select");
-        const details = createElement("span", "segment__details");
-        const body = createElement("div", "segment__body");
+        const details = createElement("div", "segment__details");
+        const range = formatElapsed(segment.startTimeMs / 1000) + " – " + formatElapsed(segment.endTimeMs / 1000);
 
-        row.dataset.segment = segment.index;
-        body.hidden = true;
-
-        select.type = "button";
-        select.dataset.selectSegment = segment.index;
         details.append(
-            createElement("span", "segment__title", "מקטע " + segment.index),
-            createLtrText("segment__file", segment.fileName)
+            createElement("span", "segment__title", "מקטע " + segment.segmentIndex),
+            createElement("span", "segment__processing", "זמן עיבוד: " + (segment.processingTimeMs / 1000).toFixed(1) + " שניות")
         );
-        select.append(
-            details,
-            createLtrText("segment__range", segment.startTime + " – " + segment.endTime),
-            createLtrText("segment__duration", formatDuration(segment.durationSeconds)),
-            createIcon("chevron")
-        );
-
-        header.append(createPlayButton(segment, "play-button"), select);
-        row.append(header, body);
+        row.append(details, createLtrText("segment__range", range), createTranscriptLink(segment.id));
         list.append(row);
     }
 
     panel.replaceChildren(list);
 }
 
-// Opens the player inside the row of the selected segment and closes the others.
-function renderSelectedSegment(segment) {
-    for (const row of document.querySelectorAll(".segment")) {
-        const isSelected = segment !== null && Number(row.dataset.segment) === segment.index;
-        const body = row.querySelector(".segment__body");
-
-        row.classList.toggle("segment--selected", isSelected);
-        row.querySelector(".segment__select").setAttribute("aria-expanded", String(isSelected));
-        body.hidden = !isSelected;
-
-        if (isSelected) {
-            const link = createTranscriptLink();
-            link.dataset.showSegment = segment.index;
-            body.replaceChildren(createPlayer(segment), link);
-        } else {
-            body.replaceChildren();
-        }
-    }
-}
-
-function createTranscriptLink() {
+function createTranscriptLink(segmentId) {
     const link = createElement("button", "text-button transcript-link", "הצג בתמלול");
 
     link.type = "button";
+    link.dataset.showSegment = segmentId;
     link.append(createIcon("arrow"));
 
     return link;
 }
 
 
-/* ---------- Audio player ---------- */
-
-const NO_AUDIO_MESSAGE = "האודיו אינו זמין עוד";
-const WAVE_BARS = 48;
-
-function createPlayButton(segment, className) {
-    const button = createIconButton(className, "play", "ניגון מקטע " + segment.index);
-
-    button.dataset.playSegment = segment.index;
-    disableWithoutAudio(button, segment);
-
-    return button;
-}
-
-function createSkipButton(segment, direction) {
-    const isForward = direction > 0;
-    const button = createIconButton("icon-button player__skip", isForward ? "forward" : "backward",
-        isForward ? "דילוג קדימה" : "דילוג אחורה");
-
-    button.dataset.skipSegment = segment.index;
-    button.dataset.direction = direction;
-    disableWithoutAudio(button, segment);
-
-    return button;
-}
-
-function disableWithoutAudio(control, segment) {
-    if (!segment.audioAvailable) {
-        control.disabled = true;
-        control.title = NO_AUDIO_MESSAGE;
-    }
-}
-
-// The bars are a neutral placeholder, not a waveform of real audio.
-function createWave() {
-    const wave = createElement("div", "player__wave");
-    wave.setAttribute("aria-hidden", "true");
-
-    for (let i = 0; i < WAVE_BARS; i++) {
-        const bar = createElement("span");
-        bar.style.height = 25 + Math.round(55 * Math.abs(Math.sin(i * 0.9) * Math.cos(i * 0.23))) + "%";
-        wave.append(bar);
-    }
-
-    return wave;
-}
-
-function createPlayer(segment) {
-    const player = createElement("div", "player");
-    const track = createElement("div", "player__track");
-    const seek = createElement("input", "player__seek");
-    const controls = createElement("div", "player__controls");
-    const note = createElement("span", "player__note", segment.audioAvailable ? "הדגמה ללא צליל" : NO_AUDIO_MESSAGE);
-    const download = createIconButton("icon-button", "download", "הורדת מקטע " + segment.index);
-
-    player.dir = "ltr";
-    player.dataset.playerSegment = segment.index;
-    player.classList.toggle("player--unavailable", !segment.audioAvailable);
-    note.dir = "rtl";
-
-    // An invisible slider covers the wave, so seeking works with mouse, touch and keyboard.
-    seek.type = "range";
-    seek.min = 0;
-    seek.max = segment.durationSeconds;
-    seek.step = 0.1;
-    seek.value = 0;
-    seek.dataset.seekSegment = segment.index;
-    seek.setAttribute("aria-label", "מיקום בניגון");
-    disableWithoutAudio(seek, segment);
-    track.append(seek, createWave());
-
-    // There is no file to download yet, whether or not the audio can be played.
-    download.disabled = true;
-    download.title = segment.audioAvailable ? "ההורדה תהיה זמינה לאחר החיבור לשרת" : NO_AUDIO_MESSAGE;
-
-    controls.append(
-        createSkipButton(segment, -1),
-        createElement("span", "player__time"),
-        createSkipButton(segment, 1),
-        note
-    );
-    player.append(createPlayButton(segment, "play-button play-button--large"), track, download, controls);
-
-    return player;
-}
-
-// Shows the player state on every play button and player currently on the page.
-function updatePlayback(player) {
-    for (const button of document.querySelectorAll("[data-play-segment]")) {
-        const index = Number(button.dataset.playSegment);
-        const isPlaying = player.isPlaying && player.segmentIndex === index;
-
-        button.querySelector("use").setAttribute("href", isPlaying ? "#icon-pause" : "#icon-play");
-        button.setAttribute("aria-label", (isPlaying ? "השהיית מקטע " : "ניגון מקטע ") + index);
-    }
-
-    for (const element of document.querySelectorAll("[data-player-segment]")) {
-        const isSelected = Number(element.dataset.playerSegment) === player.segmentIndex;
-        const position = isSelected ? player.position : 0;
-        const seek = element.querySelector(".player__seek");
-        const duration = Number(seek.max);
-        const timeText = formatDuration(position) + " / " + formatDuration(duration);
-
-        seek.value = position;
-        seek.setAttribute("aria-valuetext", timeText);
-        element.querySelector(".player__time").textContent = timeText;
-        element.querySelectorAll(".player__wave span").forEach((bar, i) => {
-            bar.classList.toggle("is-played", i < position / duration * WAVE_BARS);
-        });
-    }
-}
-
-
 /* ---------- Detections ---------- */
 
 // "detections" are the ones to show, "totalCount" includes those hidden by the filter.
-function renderDetections(detections, totalCount, segments, channels, activeDetection) {
+function renderDetections(detections, totalCount, channel, activeId) {
     const list = byId("detectionList");
     const isFiltered = detections.length !== totalCount;
 
@@ -703,20 +538,17 @@ function renderDetections(detections, totalCount, segments, channels, activeDete
         return;
     }
 
-    list.replaceChildren(...detections.map(detection => {
-        const segment = segments.find(item => item.index === detection.segmentIndex);
-        const channel = channels.find(item => item.id === detection.channelId);
-
-        return createDetectionCard(detection, segment, channel, detection === activeDetection);
-    }));
+    list.replaceChildren(...detections.map(detection =>
+        createDetectionCard(detection, channel, detection.id === activeId)));
 }
 
-function createDetectionCard(detection, segment, channel, isExpanded) {
+function createDetectionCard(detection, channel, isExpanded) {
+    const segment = detection.segment;
     const card = createElement("article", "detection");
     const header = createElement("div", "detection__header");
+    const bell = createElement("span", "detection__bell");
     const heading = createElement("h3", "detection__heading");
     const toggle = createElement("button", "detection__toggle");
-    const segmentLabel = "מקטע " + detection.segmentIndex;
 
     card.classList.toggle("detection--expanded", isExpanded);
 
@@ -725,44 +557,33 @@ function createDetectionCard(detection, segment, channel, isExpanded) {
     toggle.setAttribute("aria-expanded", String(isExpanded));
     toggle.append(
         createElement("span", "detection__term", detection.term),
-        createLtrText("detection__time", detection.time),
+        createLtrText("detection__time", formatElapsed(segment.startTimeMs / 1000)),
         createIcon("chevron")
     );
+
+    bell.append(createIcon("bell"));
     heading.append(toggle);
+    header.append(bell, heading);
+    card.append(header, createElement("p", "detection__meta", getChannelTitle(channel) + " • מקטע " + segment.segmentIndex));
 
-    // An expanded card has a full player below, so its header shows a bell instead.
-    if (isExpanded || !segment) {
-        const bell = createElement("span", "detection__bell");
-        bell.append(createIcon("bell"));
-        header.append(bell, heading);
-    } else {
-        header.append(createPlayButton(segment, "play-button play-button--outline"), heading);
+    if (isExpanded) {
+        const excerpt = createElement("blockquote", "detection__excerpt");
+
+        excerpt.append("״");
+        appendHighlightedText(excerpt, segment.text, [detection.term], "excerpt-match");
+        excerpt.append("״");
+        card.append(excerpt, createTranscriptLink(segment.id));
     }
-
-    card.append(header);
-
-    if (!isExpanded) {
-        card.append(createElement("p", "detection__meta", segmentLabel));
-        return card;
-    }
-
-    const excerpt = createElement("blockquote", "detection__excerpt");
-    const link = createTranscriptLink();
-
-    excerpt.append("״");
-    appendHighlightedText(excerpt, detection.excerpt, [detection.term], "excerpt-match");
-    excerpt.append("״");
-
-    link.dataset.showEntry = detection.transcriptId;
-
-    card.append(
-        createElement("p", "detection__meta", [channel.name, segmentLabel, detection.matchType].join(" • ")),
-        excerpt
-    );
-    if (segment) card.append(createPlayer(segment));
-    card.append(link);
 
     return card;
+}
+
+// The cards are redrawn after a click, so the keyboard focus must be returned.
+function focusDetection(id) {
+    const toggles = [...byId("detectionList").querySelectorAll("[data-toggle-detection]")];
+    const toggle = toggles.find(item => item.dataset.toggleDetection === id);
+
+    if (toggle) toggle.focus();
 }
 
 
@@ -791,13 +612,11 @@ function markFilterActive(isActive) {
 
 /* ---------- History ---------- */
 
-function renderHistory(sessions, isSampleData) {
+function renderHistory(sessions) {
     const container = byId("historyContent");
 
-    byId("historyBadge").hidden = !isSampleData;
-
     if (sessions.length === 0) {
-        container.replaceChildren(createEmptyState("wave", "אין היסטוריה", "ניטורים שהסתיימו יופיעו כאן."));
+        container.replaceChildren(createEmptyState("wave", "אין היסטוריה", "תמלולים שהסתיימו יופיעו כאן."));
         return;
     }
 
@@ -813,7 +632,12 @@ function renderHistory(sessions, isSampleData) {
 
     for (const session of sessions) {
         const row = createElement("tr");
-        const values = [session.date, session.startTime, formatElapsed(session.durationSeconds), session.detectionCount];
+        const values = [
+            session.startedAt.toLocaleDateString("he-IL"),
+            formatClock(session.startedAt),
+            formatElapsed(session.durationSeconds),
+            session.detectionCount
+        ];
 
         row.append(createElement("td", "history__channel", session.channelName));
         for (const value of values) {
