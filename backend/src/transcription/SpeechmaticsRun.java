@@ -1,4 +1,4 @@
-package backend.transcription;
+package transcription;
 
 import java.nio.file.Path;
 import java.util.List;

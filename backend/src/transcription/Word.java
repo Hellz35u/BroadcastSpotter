@@ -1,4 +1,4 @@
-package backend.transcription;
+package transcription;
 
 // One transcribed word with its time in the broadcast (ms)
 public class Word {

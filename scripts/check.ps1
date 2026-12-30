@@ -36,7 +36,7 @@ if ($javaOk -and (Test-Path $mvn)) {
     $compiled = ($LASTEXITCODE -eq 0)
     $tests = $false
     if ($compiled) {
-        & "$jdk\bin\java.exe" "-Dfile.encoding=UTF-8" -cp target\classes backend.transcription.SelfTest | Out-Null
+        & "$jdk\bin\java.exe" "-Dfile.encoding=UTF-8" -cp target\classes transcription.SelfTest | Out-Null
         $tests = ($LASTEXITCODE -eq 0)
     }
     Pop-Location

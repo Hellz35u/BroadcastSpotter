@@ -1,4 +1,4 @@
-package backend.transcription;
+package transcription;
 
 // Hebrew text cleanup for matching
 public class HebrewNormalizer {

@@ -1,4 +1,4 @@
-package backend.transcription;
+package transcription;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -12,7 +12,7 @@ public final class TranscriptionConfig {
     public static final String WHISPER_BASE_MODEL = "ggml-base-q5_1.bin";
 
     // Change this line to use another model
-    public static final String ACTIVE_MODEL = IVRIT_TURBO_MODEL;
+    public static final String ACTIVE_MODEL = WHISPER_SMALL_MODEL;
 
     // Files
     public static final Path WHISPER_DIRECTORY = Path.of(System.getProperty("user.home"), "tools", "whisper");
@@ -30,7 +30,7 @@ public final class TranscriptionConfig {
     public static final String LANGUAGE = "he";
 
     // 0 = full 30 second window. 512 is faster, but only fits audio up to 10.2 seconds.
-    public static final int AUDIO_CONTEXT = 0;
+    public static final int AUDIO_CONTEXT = 768;
 
     // Timeouts
     public static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
