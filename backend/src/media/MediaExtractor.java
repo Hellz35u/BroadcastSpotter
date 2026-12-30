@@ -2,6 +2,7 @@ package media;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 import java.io.InputStream;
 import java.util.logging.Level;
@@ -21,7 +22,12 @@ public class MediaExtractor
         this.ffmpegManager = new FFmpegManager();
     }
 
-    public synchronized void startExtraction(String url) throws IOException
+    public void startExtraction(String url) throws IOException
+    {
+        startExtraction(url, segment -> {});
+    }
+
+    public synchronized void startExtraction(String url, Consumer<AudioSegment> segmentConsumer) throws IOException
     {
         if(url == null || url.isBlank())
         {
@@ -35,7 +41,7 @@ public class MediaExtractor
 
         ffmpegManager.start(buildCommand(url));
         InputStream audioStream = ffmpegManager.getAudioStream();
-        AudioSegmenter segmenter = new AudioSegmenter(audioStream);
+        AudioSegmenter segmenter = new AudioSegmenter(audioStream, segmentConsumer);
 
         audioThread = new Thread(() ->
         {

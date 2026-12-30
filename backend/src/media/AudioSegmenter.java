@@ -6,6 +6,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Consumer;
 
 import javax.sound.sampled.AudioFileFormat;
 import javax.sound.sampled.AudioFormat;
@@ -19,10 +20,11 @@ public class AudioSegmenter
 {
     private final ByteBuffer buffer;
     private final ReadableByteChannel channel;
+    private final Consumer<AudioSegment> segmentConsumer;
 
     private long segmentIndex;
 
-    public AudioSegmenter(InputStream audioStream)
+    public AudioSegmenter(InputStream audioStream, Consumer<AudioSegment> segmentConsumer)
     {
         if (audioStream == null)
         {
@@ -32,6 +34,7 @@ public class AudioSegmenter
         this.buffer = ByteBuffer.allocate(AudioConfig.BUFFER_SIZE);
         this.channel = Channels.newChannel(audioStream);
         this.segmentIndex = 0;
+        this.segmentConsumer = segmentConsumer;
     }
 
    private AudioSegment createSegment()
@@ -59,6 +62,8 @@ public class AudioSegmenter
                 
                 saveSegment(segment); //Temp
 
+                segmentConsumer.accept(segment);
+
                 buffer.position(AudioConfig.STEP_SIZE);
                 buffer.compact();
                 
@@ -67,7 +72,6 @@ public class AudioSegmenter
         }
     }
 
-    // no needed it just for test the overlap (save extracted audio on disk)
     private void saveSegment(AudioSegment segment) throws IOException
     {
         Path directory = Path.of("backend", "output", "audio");
