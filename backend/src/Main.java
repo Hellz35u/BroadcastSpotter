@@ -19,7 +19,7 @@ public class Main
         {
             MediaExtractor extractor = new MediaExtractor();
 
-            String url = "https://kancdn.medonecdn.net/livehls/oil/kancdn-live/live/kan11/live.livx/playlist.m3u8";
+            String url = "https://n-121-6.il.cdn-redge.media/livehls/oil/freetv/live/keshet_12/live.livx/playlist.m3u8";
 
             LOGGER.info("Starting audio extraction.");
 
