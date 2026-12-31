@@ -13,6 +13,7 @@
     <script src="js/keywords.js" defer></script>
     <script src="js/api.js" defer></script>
     <script src="js/player.js" defer></script>
+    <script src="js/recording.js" defer></script>
     <script src="js/ui.js" defer></script>
     <script src="js/app.js" defer></script>
 </head>
@@ -48,6 +49,12 @@
         </symbol>
         <symbol id="icon-stop" viewBox="0 0 24 24">
             <rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor"/>
+        </symbol>
+        <symbol id="icon-download" viewBox="0 0 24 24">
+            <path d="M12 3v12M7 10.500l5 5 5-5M4 16v5h16v-5"/>
+        </symbol>
+        <symbol id="icon-restart" viewBox="0 0 24 24">
+            <path d="M5 12a7 7 0 1 0 2.500-5.400M8 2.500L7 7l4.500 1"/>
         </symbol>
         <symbol id="icon-filter" viewBox="0 0 24 24">
             <path d="M3 4h18l-7 9v7l-4-2.5V13z"/>
@@ -172,6 +179,27 @@
                      aria-labelledby="transcriptTab" tabindex="0"></div>
                 <div class="panel__body" id="segmentsPanel" role="tabpanel"
                      aria-labelledby="segmentsTab" tabindex="0" hidden></div>
+
+                <div class="recording" id="recordingBar" role="region" aria-label="נגן הקלטות" hidden>
+                    <div class="recording__header">
+                        <span class="badge badge--recording">הקלטה</span>
+                        <strong id="recordingTitle"></strong>
+                        <span class="recording__time" id="recordingTime" dir="ltr"></span>
+                        <span class="recording__message" id="recordingMessage" role="status"></span>
+                        <button class="icon-button dialog__close" id="recordingClose" type="button" aria-label="סגירת ההקלטה" title="סגירה">
+                            <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+                        </button>
+                    </div>
+                    <div class="recording__controls">
+                        <audio class="recording__audio" id="recordingAudio" controls controlslist="nodownload" aria-label="הקלטה"></audio>
+                        <button class="icon-button" id="recordingRestart" type="button" aria-label="ניגון מההתחלה" title="מההתחלה">
+                            <svg class="icon" aria-hidden="true"><use href="#icon-restart"/></svg>
+                        </button>
+                        <button class="icon-button" id="recordingDownload" type="button" aria-label="הורדת WAV" title="הורדת WAV">
+                            <svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg>
+                        </button>
+                    </div>
+                </div>
             </section>
 
             <section class="panel" aria-labelledby="detectionsTitle">
@@ -243,16 +271,21 @@
                 </div>
 
                 <div class="form__row">
-                    <label for="channelLogo">כתובת הלוגו <span class="form__optional">(לא חובה)</span></label>
-                    <input class="field form__url" id="channelLogo" type="text" inputmode="url" dir="ltr" maxlength="2000" spellcheck="false"
-                           placeholder="https://example.com/logo.png"
-                           aria-describedby="channelLogoError">
-                    <p class="form__error" id="channelLogoError" role="alert"></p>
+                    <span id="logoLabel">לוגו הערוץ <span class="form__optional">(לא חובה)</span></span>
+                    <div class="logo-picker">
+                        <div class="channel__face logo-picker__preview" id="logoPreview"></div>
+                        <div class="logo-picker__actions">
+                            <button class="text-button" id="logoChoose" type="button" aria-describedby="logoLabel channelLogoFileError"></button>
+                            <button class="text-button text-button--danger" id="logoRemove" type="button">הסרת תמונה</button>
+                        </div>
+                        <input id="channelLogoFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+                    </div>
+                    <p class="form__error" id="channelLogoFileError" role="alert"></p>
                 </div>
             </div>
 
             <div class="dialog__footer">
-                <button class="button button--primary" type="submit">שמירה</button>
+                <button class="button button--primary" id="channelFormSubmit" type="submit"></button>
                 <button class="button" id="channelFormCancel" type="button">ביטול</button>
             </div>
         </form>

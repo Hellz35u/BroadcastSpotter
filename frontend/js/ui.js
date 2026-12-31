@@ -84,14 +84,13 @@ function formatClock(date) {
 
 /* ---------- Highlighting and quoting ---------- */
 
-function appendHighlightedText(parent, text, terms, className) {
+// highlights come from findHighlights() in keywords.js.
+function appendHighlightedText(parent, text, highlights, className) {
     let position = 0;
 
-    if (terms.length > 0) {
-        for (const match of text.matchAll(createKeywordPattern(terms))) {
-            parent.append(text.slice(position, match.index), createElement("mark", className, match[0]));
-            position = match.index + match[0].length;
-        }
+    for (const { start, end } of highlights) {
+        parent.append(text.slice(position, start), createElement("mark", className, text.slice(start, end)));
+        position = end;
     }
 
     parent.append(text.slice(position));
@@ -224,13 +223,13 @@ function updateChannelScroll() {
 
 // channel is null when adding a new one.
 function openChannelForm(channel) {
-    const values = channel || { name: "", number: "", streamUrl: "", logo: null };
+    const values = channel || { name: "", number: "", streamUrl: "" };
 
-    byId("channelFormTitle").textContent = channel ? "עריכת ערוץ" : "הוספת ערוץ";
+    byId("channelFormTitle").textContent = channel ? "עריכת ערוץ" : "הוספת ערוץ חדש";
+    byId("channelFormSubmit").textContent = channel ? "שמור שינויים" : "הוסף ערוץ";
     byId("channelName").value = values.name;
     byId("channelNumber").value = values.number;
     byId("channelUrl").value = values.streamUrl;
-    byId("channelLogo").value = values.logo || "";
 
     showChannelErrors({});
     byId("channelDialog").showModal();
@@ -241,9 +240,16 @@ function readChannelForm() {
     return {
         name: byId("channelName").value,
         number: byId("channelNumber").value,
-        streamUrl: byId("channelUrl").value,
-        logo: byId("channelLogo").value
+        streamUrl: byId("channelUrl").value
     };
+}
+
+function renderLogoPreview(channel) {
+    const hasLogo = channel.logo !== null;
+
+    renderLogo(byId("logoPreview"), { ...channel, name: channel.name.trim() || "שם הערוץ" });
+    byId("logoChoose").textContent = hasLogo ? "החלפת תמונה" : "בחירת תמונה";
+    byId("logoRemove").hidden = !hasLogo;
 }
 
 // Also moves the focus to the first invalid field.
@@ -251,7 +257,6 @@ function showChannelErrors(errors) {
     showFieldError("channelName", errors.name);
     showFieldError("channelNumber", errors.number);
     showFieldError("channelUrl", errors.streamUrl);
-    showFieldError("channelLogo", errors.logo);
 
     const firstInvalid = byId("channelForm").querySelector("[aria-invalid='true']");
     if (firstInvalid) firstInvalid.focus();
@@ -413,37 +418,44 @@ function renderTranscript(segments, keywords, channel, activeSegmentId) {
     byId("segmentCount").textContent = segments.length;
 
     if (segments.length === 0) {
-        panel.replaceChildren(createEmptyState("wave", "אין תמלול להצגה", "התמלול יופיע כאן כאשר יתקבלו נתונים מהערוץ שנבחר."));
+        panel.replaceChildren(createEmptyState("wave", "אין תמלול להצגה", "הטקסט הראשון יופיע כאן כ-20 שניות אחרי תחילת התמלול."));
         return;
     }
 
     const previousScroll = panel.scrollTop;
     const list = createElement("ol", "transcript");
 
-    list.append(...segments.map(segment => createTranscriptRow(segment, keywords, channel, segment.id === activeSegmentId)));
+    list.append(...segments.map((segment, index) =>
+        createTranscriptRow(segments, index, keywords, channel, segment.id === activeSegmentId)));
     panel.replaceChildren(list);
     panel.scrollTop = previousScroll;
 }
 
-// Adds one new segment below the existing ones.
-function appendTranscriptSegment(segment, keywords, channel) {
+// Adds the last segment below the existing ones.
+function appendTranscriptSegment(segments, keywords, channel) {
     const panel = byId("transcriptPanel");
     const list = panel.querySelector(".transcript");
 
     if (list === null) {
-        renderTranscript([segment], keywords, channel, null);
+        renderTranscript(segments, keywords, channel, null);
         return;
     }
 
     // Follow new segments, unless the user scrolled up to read older ones.
     const shouldFollow = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 60;
 
-    list.append(createTranscriptRow(segment, keywords, channel, false));
+    // The previous row is drawn again, because an expression may continue from it to the new one.
+    const previousRow = list.lastElementChild;
+    const isActive = previousRow.classList.contains("transcript__row--active");
+
+    previousRow.replaceWith(createTranscriptRow(segments, segments.length - 2, keywords, channel, isActive));
+    list.append(createTranscriptRow(segments, segments.length - 1, keywords, channel, false));
     byId("segmentCount").textContent = list.children.length;
     if (shouldFollow) panel.scrollTop = panel.scrollHeight;
 }
 
-function createTranscriptRow(segment, keywords, channel, isActive) {
+function createTranscriptRow(segments, index, keywords, channel, isActive) {
+    const segment = segments[index];
     const row = createElement("li", "transcript__row");
     const details = createElement("div", "transcript__details");
     const text = createElement("p", "transcript__text");
@@ -461,11 +473,18 @@ function createTranscriptRow(segment, keywords, channel, isActive) {
     if (segment.text.trim() === "") {
         text.append(createElement("span", "transcript__silence", "(ללא דיבור)"));
     } else {
-        appendHighlightedText(text, segment.text, keywords, "match");
+        const highlights = findHighlights(segment.text, keywords,
+            getAdjacentText(segment, segments[index - 1]), getAdjacentText(segment, segments[index + 1]));
+        appendHighlightedText(text, segment.text, highlights, "match");
     }
 
-    row.append(details, text);
+    row.append(details, text, createPlayButton(segment));
     return row;
+}
+
+// Segments that were not transcribed leave a gap, and the text around it is not continuous.
+function getAdjacentText(segment, other) {
+    return other && Math.abs(other.segmentIndex - segment.segmentIndex) === 1 ? other.text : "";
 }
 
 function showTranscriptSegment(segmentId) {
@@ -501,7 +520,8 @@ function renderSegments(segments) {
             createElement("span", "segment__title", "מקטע " + segment.segmentIndex),
             createElement("span", "segment__processing", "זמן עיבוד: " + (segment.processingTimeMs / 1000).toFixed(1) + " שניות")
         );
-        row.append(details, createLtrText("segment__range", range), createTranscriptLink(segment.id));
+        row.append(details, createLtrText("segment__range", range),
+            createPlayButton(segment), createDownloadButton(segment), createTranscriptLink(segment.id));
         list.append(row);
     }
 
@@ -516,6 +536,44 @@ function createTranscriptLink(segmentId) {
     link.append(createIcon("arrow"));
 
     return link;
+}
+
+
+/* ---------- Recordings ---------- */
+
+function createPlayButton(segment) {
+    const button = createIconButton("icon-button play-button", "play", "ניגון הקלטה של מקטע " + segment.segmentIndex);
+
+    button.title = "ניגון ההקלטה";
+    button.dataset.playSegment = segment.id;
+    return button;
+}
+
+function createDownloadButton(segment) {
+    const button = createIconButton("icon-button", "download", "הורדת הקלטה של מקטע " + segment.segmentIndex);
+
+    button.title = "הורדת WAV";
+    button.dataset.downloadSegment = segment.id;
+    return button;
+}
+
+function getSegmentTitle(segment, channel) {
+    return getChannelTitle(channel) + " • מקטע " + segment.segmentIndex;
+}
+
+// segment is null when no recording is open.
+function renderRecording(segment, channel) {
+    byId("recordingBar").hidden = segment === null;
+    if (segment === null) return;
+
+    byId("recordingTitle").textContent = getSegmentTitle(segment, channel);
+    byId("recordingTime").textContent = formatElapsed(segment.startTimeMs / 1000);
+    byId("recordingDownload").dataset.downloadSegment = segment.id;
+}
+
+function renderRecordingMessage(message, isError = false) {
+    byId("recordingMessage").textContent = message;
+    byId("recordingMessage").classList.toggle("recording__message--error", isError);
 }
 
 
@@ -564,13 +622,21 @@ function createDetectionCard(detection, channel, isExpanded) {
     bell.append(createIcon("bell"));
     heading.append(toggle);
     header.append(bell, heading);
-    card.append(header, createElement("p", "detection__meta", getChannelTitle(channel) + " • מקטע " + segment.segmentIndex));
+    card.append(header, createElement("p", "detection__meta", getSegmentTitle(segment, channel)));
+
+    // An expression that was cut between two segments can be heard in both recordings.
+    const recordings = createElement("div", "detection__recordings");
+    for (const recorded of detection.previous ? [detection.previous, segment] : [segment]) {
+        recordings.append(createPlayButton(recorded), createElement("span", "", "מקטע " + recorded.segmentIndex),
+            createDownloadButton(recorded));
+    }
+    card.append(recordings);
 
     if (isExpanded) {
         const excerpt = createElement("blockquote", "detection__excerpt");
 
         excerpt.append("״");
-        appendHighlightedText(excerpt, detection.text, [detection.term], "excerpt-match");
+        appendHighlightedText(excerpt, detection.text, findHighlights(detection.text, [detection.term]), "excerpt-match");
         excerpt.append("״");
         card.append(excerpt, createTranscriptLink(segment.id));
     }

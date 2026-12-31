@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +16,8 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import transcription.Json;
 
 // Serves the website and its API, only to this computer
@@ -68,11 +71,16 @@ public final class ApiServer {
                 case "GET /api/transcription/updates":
                     sendJson(exchange, 200, controller.getUpdates(readAfterParameter(exchange)));
                     break;
+                case "GET /api/transcription/audio":
+                    sendRecording(exchange);
+                    break;
                 default:
                     sendError(exchange, 404, "הכתובת לא נמצאה.");
             }
         } catch (IllegalArgumentException e) {
             sendError(exchange, 400, e.getMessage());
+        } catch (NoSuchFileException e) {
+            sendError(exchange, 404, "ההקלטה לא נמצאה.");
         } catch (IllegalStateException e) {
             sendError(exchange, 409, e.getMessage());
         } catch (RuntimeException e) {
@@ -109,11 +117,23 @@ public final class ApiServer {
     }
 
     private static long readAfterParameter(HttpExchange exchange) {
+        return Long.parseLong(readQuery(exchange, "after=(-?\\d{1,9})").group(1));
+    }
+
+    // The whole file is sent, so the browser can jump to any point without asking again
+    private void sendRecording(HttpExchange exchange) throws IOException {
+        Matcher query = readQuery(exchange, "sessionId=(\\d{1,15})&segmentIndex=(\\d{1,9})");
+        Path file = controller.getRecording(Long.parseLong(query.group(1)), Long.parseLong(query.group(2)));
+        send(exchange, 200, "audio/wav", Files.readAllBytes(file));
+    }
+
+    private static Matcher readQuery(HttpExchange exchange, String pattern) {
         String query = exchange.getRequestURI().getQuery();
-        if (query == null || !query.matches("after=-?\\d{1,9}")) {
-            throw new IllegalArgumentException("הפרמטר after חסר או אינו תקין.");
+        Matcher matcher = Pattern.compile(pattern).matcher(query == null ? "" : query);
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException("הפרמטרים חסרים או אינם תקינים.");
         }
-        return Long.parseLong(query.substring("after=".length()));
+        return matcher;
     }
 
 

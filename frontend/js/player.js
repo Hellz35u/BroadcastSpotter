@@ -10,6 +10,7 @@ let hlsPlayer = null;           // Exists only while hls.js is playing the strea
 let currentStreamUrl = null;
 let hasPlaybackFailed = false;
 let isMutedByBrowser = false;   // Sound was blocked before the first click on the page.
+let mutedBeforeRecording = null;    // Exists only while a recording is heard.
 let onPlayerStatus = null;
 
 // onStatus receives "EMPTY", "LOADING", "PLAYING", "PAUSED" or "ERROR" after every change.
@@ -104,6 +105,19 @@ function failPlayback() {
     hlsPlayer = null;
     hasPlaybackFailed = true;
     reportPlayerStatus();
+}
+
+// Used while a recording is heard. The live video itself continues.
+function muteLiveVideo() {
+    if (mutedBeforeRecording === null) mutedBeforeRecording = liveVideo.muted;
+    liveVideo.muted = true;
+}
+
+function restoreLiveVideo() {
+    if (mutedBeforeRecording === null) return;
+
+    liveVideo.muted = mutedBeforeRecording;
+    mutedBeforeRecording = null;
 }
 
 function reportPlayerStatus() {

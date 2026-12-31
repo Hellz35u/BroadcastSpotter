@@ -26,14 +26,19 @@ function fetchUpdates(afterSegmentIndex) {
     return sendRequest("/updates?after=" + afterSegmentIndex);
 }
 
-// Resolves to the JSON answer, or rejects with a message that can be shown to the user.
-async function sendRequest(path, options = {}) {
+// Resolves to the WAV file.
+function fetchRecording(sessionId, segmentIndex) {
+    return sendRequest("/audio?sessionId=" + sessionId + "&segmentIndex=" + segmentIndex, {}, response => response.blob());
+}
+
+// Resolves to the answer, or rejects with a message that can be shown to the user.
+async function sendRequest(path, options = {}, readAnswer = response => response.json()) {
     let response;
     let answer;
 
     try {
         response = await fetch(API_URL + path, { ...options, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-        answer = await response.json();
+        answer = response.ok ? await readAnswer(response) : await response.json();
     } catch (error) {
         throw new Error(SERVICE_UNAVAILABLE);
     }

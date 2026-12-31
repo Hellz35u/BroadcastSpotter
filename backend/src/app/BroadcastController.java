@@ -1,16 +1,19 @@
 package app;
 
 import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +22,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 import media.MediaExtractor;
 import transcription.Transcriber;
 import transcription.TranscriptionConfig;
@@ -37,6 +41,10 @@ public final class BroadcastController {
     private static final Path AUDIO_DIRECTORY = Path.of("backend", "output", "audio");
     private static final DateTimeFormatter SESSION_NAME = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
+    // The whisper-server started by this application, in case it is still running at the next start
+    private static final Path WHISPER_PROCESS_FILE = Path.of("backend", "logs", "whisper-process.txt");
+
+    private static final int MAX_SESSIONS = 50; // older recordings stay on the disk
     private static final int MAX_RESULTS = 2000; // more than 4 hours
     private static final int CHECK_INTERVAL_SECONDS = 2;
     private static final long AUDIO_TIMEOUT_MS = 45_000;
@@ -53,6 +61,7 @@ public final class BroadcastController {
     private volatile long lastPageRequestAt;
 
     // Shared between threads, so used only inside synchronized methods
+    private final Map<Long, Path> recordingDirectories = new LinkedHashMap<>(); // by session id, oldest first
     private final Deque<TranscriptionResult> results = new ArrayDeque<>();
     private Status status = Status.IDLE;
     private String error = "";
@@ -61,6 +70,7 @@ public final class BroadcastController {
     private String streamUrl = "";
 
     public BroadcastController() {
+        worker.execute(BroadcastController::closeLeftoverWhisper);
         worker.scheduleWithFixedDelay(
             this::checkSession, CHECK_INTERVAL_SECONDS, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
@@ -85,7 +95,14 @@ public final class BroadcastController {
         lastPageRequestAt = sessionId;
         status = Status.STARTING;
 
-        worker.execute(() -> startComponents(channelId, streamUrl));
+        String sessionName = LocalDateTime.now().format(SESSION_NAME);
+        Path recordingDirectory = AUDIO_DIRECTORY.resolve(channelId).resolve(sessionName);
+        recordingDirectories.put(sessionId, recordingDirectory);
+        if (recordingDirectories.size() > MAX_SESSIONS) {
+            recordingDirectories.remove(recordingDirectories.keySet().iterator().next());
+        }
+
+        worker.execute(() -> startComponents(streamUrl, recordingDirectory));
         return sessionId;
     }
 
@@ -121,43 +138,55 @@ public final class BroadcastController {
             "segments", segments);
     }
 
+    // The file may be missing. AudioSegmenter chooses the file names.
+    public synchronized Path getRecording(long sessionId, long segmentIndex) throws NoSuchFileException {
+        Path directory = recordingDirectories.get(sessionId);
+        if (directory == null) {
+            throw new NoSuchFileException("Recordings of session " + sessionId);
+        }
+        return directory.resolve(String.format("audio_%05d.wav", segmentIndex));
+    }
+
 
     // ---------- Run on the worker thread ----------
 
-    private void startComponents(String channelId, String streamUrl) {
+    private void startComponents(String streamUrl, Path recordingDirectory) {
+        String failure = "לא ניתן לשמור הקלטות בתיקיית הפרויקט.";
         try {
-            String sessionName = LocalDateTime.now().format(SESSION_NAME);
-            Path sessionDirectory = AUDIO_DIRECTORY.resolve(channelId).resolve(sessionName);
-
             // Recordings left by an earlier run. The new session uses the same file names.
-            moveRecordings(AUDIO_DIRECTORY.resolve("earlier").resolve(sessionName));
+            moveRecordings(AUDIO_DIRECTORY.resolve("earlier").resolve(recordingDirectory.getFileName()));
 
-            closeLeftoverWhisper();
+            failure = "מנוע התמלול Whisper לא הופעל. יש לוודא שהוא והמודל שלו מותקנים.";
             whisperServer.start();
+            rememberWhisper();
 
             TranscriptionService service = new TranscriptionService(new Transcriber(), this::addResult);
             transcriptionService = service;
             service.start();
 
+            failure = "FFmpeg לא הופעל. יש לוודא שהוא מותקן.";
             lastAudioAt = System.currentTimeMillis();
             extractor.startExtraction(streamUrl, segment -> {
                 lastAudioAt = System.currentTimeMillis();
                 service.submit(segment);
-                keepRecording(sessionDirectory);
+                keepRecording(recordingDirectory);
             });
             setStatus(Status.TRANSCRIBING, "");
         } catch (Throwable e) { // also an Error, otherwise the status would stay STARTING forever
             LOGGER.log(Level.SEVERE, "Failed to start transcription.", e);
-            stopComponents("לא ניתן להתחיל את התמלול. " + e.getMessage());
+            if (!whisperServer.isRunning() && isWhisperPortInUse()) {
+                failure = "פורט " + TranscriptionConfig.SERVER_PORT + " תפוס על ידי תוכנה אחרת. יש לסגור אותה ולנסות שוב.";
+            }
+            stopComponents(failure);
         }
     }
 
     // Runs on the audio thread, right after AudioSegmenter wrote the file
-    private static void keepRecording(Path sessionDirectory) {
+    private static void keepRecording(Path recordingDirectory) {
         try {
-            moveRecordings(sessionDirectory);
+            moveRecordings(recordingDirectory);
         } catch (IOException e) { // the file stays, and is moved together with the next one
-            LOGGER.log(Level.WARNING, "Failed to move a recording to " + sessionDirectory, e);
+            LOGGER.log(Level.WARNING, "Failed to move a recording to " + recordingDirectory, e);
         }
     }
 
@@ -173,18 +202,55 @@ public final class BroadcastController {
     }
 
     // Closing the console window kills Java before it can stop whisper-server, which then keeps
-    // the port busy. A whisper-server whose parent no longer exists is such a leftover.
+    // the port busy. This runs once, when the application starts, and closes only a process that
+    // an earlier run started and left behind.
     private static void closeLeftoverWhisper() {
-        String executable = TranscriptionConfig.SERVER_EXECUTABLE.toString();
-        ProcessHandle.allProcesses()
-            .filter(process -> process.info().command().orElse("").equalsIgnoreCase(executable))
-            .filter(process -> process.parent().isEmpty())
-            .forEach(process -> {
-                LOGGER.warning("Closing a whisper-server left by an earlier run. PID: " + process.pid());
+        String remembered = readRememberedWhisper();
+        findWhispers(ProcessHandle.allProcesses()).forEach(process -> {
+            if (describe(process).equals(remembered) && process.parent().isEmpty()) {
+                LOGGER.info("Closing the whisper-server left by an earlier run. PID: " + process.pid());
                 process.destroyForcibly();
                 // Limited, so a process that does not close cannot block the start forever
                 process.onExit().completeOnTimeout(null, 5, TimeUnit.SECONDS).join();
-            });
+            } else {
+                LOGGER.warning("Another whisper-server is running and was not closed. PID: " + process.pid());
+            }
+        });
+    }
+
+    private static void rememberWhisper() throws IOException {
+        String ownWhisper = findWhispers(ProcessHandle.current().children())
+            .map(BroadcastController::describe).findFirst().orElse("");
+        Files.writeString(WHISPER_PROCESS_FILE, ownWhisper);
+    }
+
+    private static String readRememberedWhisper() {
+        try {
+            return Files.readString(WHISPER_PROCESS_FILE);
+        } catch (IOException e) { // nothing was started yet
+            return "";
+        }
+    }
+
+    private static Stream<ProcessHandle> findWhispers(Stream<ProcessHandle> processes) {
+        String executable = TranscriptionConfig.SERVER_EXECUTABLE.toString();
+        return processes
+            .filter(process -> process.info().command().orElse("").equalsIgnoreCase(executable))
+            .filter(process -> process.info().startInstant().isPresent()); // needed to recognize our own
+    }
+
+    // Windows reuses process ids, so the starting time is needed too
+    private static String describe(ProcessHandle process) {
+        return process.pid() + " " + process.info().startInstant().get();
+    }
+
+    private static boolean isWhisperPortInUse() {
+        try {
+            new Socket(TranscriptionConfig.SERVER_HOST, TranscriptionConfig.SERVER_PORT).close();
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     // An empty message means a normal stop
@@ -208,7 +274,7 @@ public final class BroadcastController {
         long now = System.currentTimeMillis();
 
         if (!extractor.isExtracting()) {
-            endSession("קבלת השידור נפסקה. אפשר לנסות שוב או לבחור ערוץ אחר.");
+            endSession("השידור אינו זמין או שנותק. אפשר לנסות שוב או לבחור ערוץ אחר.");
         } else if (!whisperServer.isRunning()) {
             endSession("מנוע התמלול נסגר באופן לא צפוי. אפשר לנסות שוב.");
         } else if (now - lastAudioAt > AUDIO_TIMEOUT_MS) {

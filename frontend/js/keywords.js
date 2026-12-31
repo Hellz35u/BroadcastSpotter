@@ -31,6 +31,22 @@ function findKeywordsBetween(text, nextText, keywords) {
             match.index < text.length && match.index + match[0].length > text.length + 1));
 }
 
+// Returns the parts of the text to highlight, as { start, end }. The neighboring texts are needed
+// for an expression that begins in the previous text or ends in the next one.
+function findHighlights(text, keywords, previousText = "", nextText = "") {
+    if (keywords.length === 0) return [];
+
+    const joined = previousText + " " + text + " " + nextText;
+    const textStart = previousText.length + 1;
+
+    return [...joined.matchAll(createKeywordPattern(keywords))]
+        .map(match => ({
+            start: Math.max(match.index - textStart, 0),
+            end: Math.min(match.index + match[0].length - textStart, text.length)
+        }))
+        .filter(part => part.start < part.end);
+}
+
 // Letters that Hebrew attaches to the beginning of a word, such as "ב" in "בבנק" or "ושה" in "ושהבנק".
 // Every part is optional, so (?=...) first checks that there is at least one such letter.
 const PREFIX = "(?=[ושכהבלמ])ו?(?:כש|ש)?(?:מה|[הבלמכ])?";

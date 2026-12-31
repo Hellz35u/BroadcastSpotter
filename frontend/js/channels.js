@@ -18,15 +18,19 @@ const channels = [
       streamUrl: "https://i24newshebrew-cdn.encoders.immergo.tv/master.m3u8" }
 ];
 
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_LOGO_SIZE = 256;          // Pixels. Larger images are reduced.
+
 let nextCustomId = 1;
 
 function findChannel(id) {
     return channels.find(channel => channel.id === id) || null;
 }
 
-// "fields" is { name, number, streamUrl, logo } from cleanChannelFields(), already validated.
+// "fields" is { name, number, streamUrl, logo, lightBackground } from cleanChannelFields(), already validated.
 function addChannel(fields) {
-    const channel = { id: "custom-" + nextCustomId++, ...fields, lightBackground: false };
+    const channel = { id: "custom-" + nextCustomId++, ...fields };
 
     channels.push(channel);
     return channel;
@@ -34,10 +38,7 @@ function addChannel(fields) {
 
 // The id never changes, so existing transcription results stay connected.
 function updateChannel(id, fields) {
-    const channel = findChannel(id);
-
-    if (fields.logo !== channel.logo) channel.lightBackground = false;
-    Object.assign(channel, fields);
+    Object.assign(findChannel(id), fields);
 }
 
 function removeChannel(id) {
@@ -47,13 +48,13 @@ function removeChannel(id) {
 
 /* ---------- Form values ---------- */
 
-// Converts the text typed in the form to channel values.
+// Converts the text typed in the form to channel values. The logo is already checked by readLogo().
 function cleanChannelFields(form) {
     return {
+        ...form,
         name: form.name.trim().replace(/\s+/g, " "),
         number: Number(form.number.trim()),
-        streamUrl: form.streamUrl.trim(),
-        logo: form.logo.trim() || null
+        streamUrl: form.streamUrl.trim()
     };
 }
 
@@ -77,10 +78,6 @@ function validateChannel(fields, editedId) {
         errors.streamUrl = "הכתובת אינה תקינה. יש להזין כתובת מלאה שמתחילה ב-http או https.";
     }
 
-    if (fields.logo !== null && !isHttpUrl(fields.logo) && !isLocalLogo(fields.logo)) {
-        errors.logo = "כתובת הלוגו אינה תקינה.";
-    }
-
     return errors;
 }
 
@@ -89,6 +86,53 @@ function isHttpUrl(text) {
     return /^https?:\/\/[^\s\/?#]\S*$/i.test(text) && URL.canParse(text);
 }
 
-function isLocalLogo(text) {
-    return /^assets\/logos\/[\w.-]+$/.test(text);
+
+/* ---------- Logo files ---------- */
+
+// Resolves to { logo, lightBackground }, or rejects with a message for the user.
+async function readLogo(file) {
+    if (!LOGO_TYPES.includes(file.type)) throw new Error("אפשר לבחור תמונת PNG, JPG או WebP בלבד.");
+    if (file.size > MAX_LOGO_FILE_BYTES) throw new Error("התמונה גדולה מדי. הגודל המרבי הוא 5MB.");
+
+    const image = new Image();
+    image.src = URL.createObjectURL(file);
+
+    try {
+        await image.decode();
+        return copyLogo(image);
+    } catch (error) {
+        throw new Error("לא ניתן לקרוא את התמונה. כדאי לנסות קובץ אחר.");
+    } finally {
+        URL.revokeObjectURL(image.src);
+    }
+}
+
+// A small copy inside the page's memory, so the file itself is not needed anymore.
+function copyLogo(image) {
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    const scale = Math.min(1, MAX_LOGO_SIZE / Math.max(image.naturalWidth, image.naturalHeight));
+
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    return { logo: canvas.toDataURL(), lightBackground: isDarkOnTransparent(pixels) };
+}
+
+// A dark logo without a background would disappear on the dark cards.
+// Every pixel is four numbers: red, green, blue and opacity.
+function isDarkOnTransparent(pixels) {
+    const total = pixels.length / 4;
+    let visible = 0;
+    let dark = 0;
+
+    for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 128) continue;
+
+        visible++;
+        if (pixels[i] * 0.3 + pixels[i + 1] * 0.6 + pixels[i + 2] * 0.1 < 70) dark++;
+    }
+    return visible < total * 0.95 && dark > visible * 0.3;
 }

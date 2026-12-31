@@ -1165,6 +1165,49 @@ button:disabled {
 }
 
 
+/* ==================== Recordings ==================== */
+
+/* Amber, so a recording is not confused with the red live badge. */
+.recording {
+    padding: 10px 14px;
+    border-top: 2px solid var(--color-amber);
+}
+
+.recording__header,
+.recording__controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.recording__time {
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+}
+
+.recording__message { color: var(--color-muted); }
+.recording__message--error { color: #ff8a85; }
+
+.recording__audio {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    color-scheme: dark;
+}
+
+.badge--recording {
+    border-color: var(--color-amber);
+    color: var(--color-amber);
+}
+
+.play-button { color: var(--color-amber); }
+
+.transcript__row .play-button {
+    align-self: center;
+    margin-inline-start: auto;
+}
+
+
 /* ==================== Detections ==================== */
 
 .detection {
@@ -1250,6 +1293,14 @@ button:disabled {
 .detection--expanded .detection__meta {
     padding-inline-start: 0;
     margin-top: 6px;
+}
+
+.detection__recordings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding-inline-start: 40px;
+    color: var(--color-muted);
 }
 
 .detection__excerpt {
@@ -1449,6 +1500,35 @@ button:disabled {
 
 .form__optional {
     color: var(--color-muted);
+}
+
+.logo-picker {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+}
+
+.logo-picker__preview {
+    flex: none;
+    width: 190px;
+    height: 84px;
+    padding: 8px 14px;
+    background: var(--color-page);
+}
+
+.logo-picker__preview .channel__name:not(.channel__name--long) {
+    font-size: 24px;
+}
+
+.logo-picker__actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.text-button--danger {
+    color: #ff8a85;
 }
 
 /* ==================== Smaller screens ==================== */
