@@ -1,22 +1,18 @@
 "use strict";
 
 // HTTP communication with the Java backend. This file never touches the page.
-// The backend does not exist yet, so every call currently fails with SERVICE_UNAVAILABLE.
+// The same server also serves this page, so the address has no host.
 
-const API_URL = "http://localhost:8090/api/transcription";
+const API_URL = "/api/transcription";
 const REQUEST_TIMEOUT_MS = 10000;
-const SERVICE_UNAVAILABLE = "שירות התמלול עדיין אינו מחובר";
+const SERVICE_UNAVAILABLE = "שירות התמלול אינו זמין. יש להפעיל את RUN.bat ולפתוח את האתר בכתובת http://127.0.0.1:8090";
 
-function startTranscription(channel, keywords) {
+// Resolves to { sessionId }.
+function startTranscription(channel) {
     return sendRequest("/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            channelId: channel.id,
-            channelName: channel.name,
-            streamUrl: channel.streamUrl,
-            keywords
-        })
+        body: JSON.stringify({ channelId: channel.id, streamUrl: channel.streamUrl })
     });
 }
 
@@ -24,7 +20,8 @@ function stopTranscription() {
     return sendRequest("/stop", { method: "POST" });
 }
 
-// Resolves to { status, error, segments }, with only the segments after the given index.
+// Resolves to { sessionId, status, error, channelId, streamUrl, segments },
+// with only the segments after the given index.
 function fetchUpdates(afterSegmentIndex) {
     return sendRequest("/updates?after=" + afterSegmentIndex);
 }

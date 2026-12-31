@@ -5,13 +5,15 @@
 // Everything is kept in memory only, so refreshing the page starts over.
 
 const UPDATE_INTERVAL_MS = 2000;
+const MAX_FAILED_UPDATES = 3;
+const MAX_SEGMENTS = 2000;         // More than 4 hours. Older segments are removed.
 
 const state = {
     channelId: null,                // Null only while there are no channels.
     editedChannelId: null,          // The channel in the open form, or null when adding a new one.
     keywords: [],
-    segments: [],                   // Transcription results of all channels, oldest first.
-    detections: [],                 // { id, term, segment }, newest first.
+    segments: [],                   // Results of the latest transcription, oldest first.
+    detections: [],                 // { id, term, segment, text }, newest first.
     history: [],                    // Transcriptions that ended, newest first.
     activeTab: "transcript",
     activeDetectionId: null,
@@ -21,7 +23,7 @@ const state = {
     transcription: {
         status: "IDLE",
         error: "",
-        sessionNumber: 0,           // Tells apart segments of different runs, which all start from 0.
+        sessionId: null,            // Given by the backend for every transcription.
         lastSegmentIndex: -1,
         startedAt: null,
         elapsedSeconds: 0
@@ -43,7 +45,7 @@ function matchesFilter(detection) {
     const { term, text } = state.filter;
 
     return (term === "" || detection.term === term)
-        && detection.segment.text.toLowerCase().includes(text.trim().toLowerCase());
+        && detection.text.toLowerCase().includes(text.trim().toLowerCase());
 }
 
 
@@ -170,30 +172,62 @@ function isLocked(id) {
 
 /* ---------- Transcription ---------- */
 
+const ACTIVE_STATUSES = ["STARTING", "TRANSCRIBING", "STOPPING"];
+
 function isTranscriptionActive() {
-    return ["STARTING", "TRANSCRIBING", "STOPPING"].includes(state.transcription.status);
+    return ACTIVE_STATUSES.includes(state.transcription.status);
 }
 
 async function beginTranscription() {
     const channel = findChannel(state.channelId);
     if (channel === null || isTranscriptionActive()) return;
 
-    Object.assign(state.transcription, {
-        status: "STARTING",
-        error: "",
-        sessionNumber: state.transcription.sessionNumber + 1,
-        lastSegmentIndex: -1,
-        startedAt: null,
-        elapsedSeconds: 0
-    });
-    refreshTranscription();
+    setTranscriptionStatus("STARTING");
 
     try {
-        await startTranscription(channel, state.keywords);
-        receiveUpdates(state.transcription.sessionNumber);
+        const { sessionId } = await startTranscription(channel);
+        clearResults();         // Only now, so a rejected request keeps the previous results.
+        state.transcription.sessionId = sessionId;
+        receiveUpdates(sessionId);
     } catch (error) {
         setTranscriptionStatus("ERROR", error.message);
     }
+}
+
+function clearResults() {
+    state.segments = [];
+    state.detections = [];
+    state.activeDetectionId = null;
+    Object.assign(state.transcription, { sessionId: null, lastSegmentIndex: -1, startedAt: null, elapsedSeconds: 0 });
+    clearFilter();
+    refreshSelectedChannel();
+}
+
+// After a page refresh, continues to show a transcription that is still running.
+async function resumeTranscription() {
+    let updates;
+
+    try {
+        updates = await fetchUpdates(-1);
+    } catch (error) {
+        return;         // Without the backend, channels can still be watched.
+    }
+    if (!ACTIVE_STATUSES.includes(updates.status) || isTranscriptionActive()) return;
+
+    // The channel was added or edited before the refresh, so it no longer exists here.
+    const channel = findChannel(updates.channelId);
+    if (channel === null || channel.streamUrl !== updates.streamUrl) {
+        stopTranscription().catch(() => {});
+        return;
+    }
+
+    if (channel.id !== state.channelId) {
+        renderChannels(channels, channel.id);
+        selectChannel(channel.id);
+    }
+    state.transcription.sessionId = updates.sessionId;
+    setTranscriptionStatus(updates.status);
+    receiveUpdates(updates.sessionId);
 }
 
 // The backend finishes the segments that are already waiting, so updates continue until it is idle.
@@ -209,24 +243,35 @@ async function endTranscription() {
 }
 
 // Asks the backend for new segments again and again, until the transcription ends.
-async function receiveUpdates(sessionNumber) {
-    const isCurrent = () => isTranscriptionActive() && state.transcription.sessionNumber === sessionNumber;
+async function receiveUpdates(sessionId, failedUpdates = 0) {
+    const isCurrent = () => isTranscriptionActive() && state.transcription.sessionId === sessionId;
     if (!isCurrent()) return;
 
     try {
         const updates = await fetchUpdates(state.transcription.lastSegmentIndex);
         if (!isCurrent()) return;
 
-        updates.segments.forEach(addSegment);
-
-        // An answer that was sent before the stop request must not cancel "STOPPING".
-        const isLateAnswer = state.transcription.status === "STOPPING" && updates.status === "TRANSCRIBING";
-        if (!isLateAnswer) setTranscriptionStatus(updates.status, updates.error);
+        showUpdates(updates);
+        failedUpdates = 0;
     } catch (error) {
-        if (isCurrent()) setTranscriptionStatus("ERROR", error.message);
+        failedUpdates++;
+        if (isCurrent() && failedUpdates === MAX_FAILED_UPDATES) setTranscriptionStatus("ERROR", error.message);
     }
 
-    setTimeout(receiveUpdates, UPDATE_INTERVAL_MS, sessionNumber);
+    setTimeout(receiveUpdates, UPDATE_INTERVAL_MS, sessionId, failedUpdates);
+}
+
+function showUpdates(updates) {
+    if (updates.sessionId !== state.transcription.sessionId) {
+        setTranscriptionStatus("ERROR", "התמלול הזה הסתיים. ייתכן שהתחיל תמלול אחר בחלון נוסף.");
+        return;
+    }
+
+    updates.segments.forEach(addSegment);
+
+    // An answer that was sent before the stop request must not cancel "STOPPING".
+    const isLateAnswer = state.transcription.status === "STOPPING" && updates.status === "TRANSCRIBING";
+    if (!isLateAnswer) setTranscriptionStatus(updates.status, updates.error);
 }
 
 function setTranscriptionStatus(status, error = "") {
@@ -234,20 +279,22 @@ function setTranscriptionStatus(status, error = "") {
 
     transcription.status = status;
     transcription.error = error;
-    if (status === "TRANSCRIBING" && transcription.startedAt === null) transcription.startedAt = new Date();
+    if (status === "TRANSCRIBING" && transcription.startedAt === null) {
+        transcription.startedAt = new Date(transcription.sessionId);    // The id is the starting time.
+    }
     if (!isTranscriptionActive() && transcription.startedAt !== null) addToHistory();
 
     refreshTranscription();
 }
 
 function addToHistory() {
-    const { startedAt, elapsedSeconds, sessionNumber } = state.transcription;
+    const { startedAt, elapsedSeconds } = state.transcription;
 
     state.history.unshift({
         channelName: findChannel(state.channelId).name,
         startedAt,
         durationSeconds: elapsedSeconds,
-        detectionCount: state.detections.filter(item => item.segment.sessionNumber === sessionNumber).length
+        detectionCount: state.detections.length
     });
     state.transcription.startedAt = null;
 }
@@ -263,36 +310,54 @@ function updateElapsedTime() {
 
 /* ---------- Transcription results ---------- */
 
-// received: { channelId, segmentIndex, startTimeMs, endTimeMs, text, processingTimeMs }
+// received: { segmentIndex, startTimeMs, endTimeMs, text, processingTimeMs }
 function addSegment(received) {
-    const { sessionNumber } = state.transcription;
-    const id = [sessionNumber, received.channelId, received.segmentIndex].join("-");
-    if (state.segments.some(segment => segment.id === id)) return;
+    const transcription = state.transcription;
+    if (received.segmentIndex <= transcription.lastSegmentIndex) return;    // Already shown.
 
-    const segment = { ...received, id, sessionNumber, order: state.segments.length };
+    // The channel cannot be changed during transcription, so it is the selected one.
+    const segment = { ...received, id: String(received.segmentIndex), channelId: state.channelId };
 
+    transcription.lastSegmentIndex = segment.segmentIndex;
     state.segments.push(segment);
-    state.transcription.lastSegmentIndex = Math.max(state.transcription.lastSegmentIndex, segment.segmentIndex);
     addDetections(segment, state.keywords);
 
-    if (segment.channelId === state.channelId) {
+    if (state.segments.length > MAX_SEGMENTS) {
+        removeOldestSegment();
+        refreshTranscript();
+    } else {
         appendTranscriptSegment(segment, state.keywords, findChannel(state.channelId));
-        renderSegments(getSelectedSegments());
-        refreshDetections();
     }
+    renderSegments(getSelectedSegments());
+    refreshDetections();
+}
+
+function removeOldestSegment() {
+    const oldest = state.segments.shift();
+    state.detections = state.detections.filter(detection => detection.segment !== oldest);
 }
 
 // A keyword counts once per segment. This runs when a segment or a keyword is added
 // and never while drawing, so drawing again cannot change the count.
 function addDetections(segment, keywords) {
-    for (const term of findKeywords(segment.text, keywords)) {
-        const id = segment.id + "-" + term.toLowerCase();
+    const previous = state.segments.find(other => other.segmentIndex === segment.segmentIndex - 1);
 
-        if (!state.detections.some(detection => detection.id === id)) {
-            state.detections.push({ id, term, segment });
-        }
+    findKeywords(segment.text, keywords).forEach(term => addDetection(term, segment, segment.text));
+
+    // An expression can also be cut in the middle, between two segments.
+    if (previous) {
+        findKeywordsBetween(previous.text, segment.text, keywords)
+            .forEach(term => addDetection(term, segment, previous.text + " " + segment.text));
     }
-    state.detections.sort((a, b) => b.segment.order - a.segment.order);
+    state.detections.sort((a, b) => b.segment.segmentIndex - a.segment.segmentIndex);
+}
+
+function addDetection(term, segment, text) {
+    const id = segment.id + "-" + term.toLowerCase();
+
+    if (!state.detections.some(detection => detection.id === id)) {
+        state.detections.push({ id, term, segment, text });
+    }
 }
 
 
@@ -512,3 +577,4 @@ renderTabs(state.activeTab);
 renderChannels(channels, channels[0].id);
 selectChannel(channels[0].id);
 appendChatMessage("assistant", "שלום, מה תרצה שאחפש בשידור?");
+resumeTranscription();

@@ -570,7 +570,7 @@ function createDetectionCard(detection, channel, isExpanded) {
         const excerpt = createElement("blockquote", "detection__excerpt");
 
         excerpt.append("״");
-        appendHighlightedText(excerpt, segment.text, [detection.term], "excerpt-match");
+        appendHighlightedText(excerpt, detection.text, [detection.term], "excerpt-match");
         excerpt.append("״");
         card.append(excerpt, createTranscriptLink(segment.id));
     }

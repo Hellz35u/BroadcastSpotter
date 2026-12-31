@@ -10,7 +10,7 @@ function splitKeywords(text) {
     return text
         .split(/[,\n]/)
         .map(part => part.trim().replace(/\s+/g, " "))
-        .filter(part => part !== "");
+        .filter(part => /[\p{L}\p{N}]/u.test(part));
 }
 
 function includesKeyword(keywords, keyword) {
@@ -22,14 +22,44 @@ function findKeywords(text, keywords) {
     return keywords.filter(keyword => createKeywordPattern([keyword]).test(text));
 }
 
-// Builds one pattern that finds any of the keywords exactly as written, ignoring letter case.
-// Matching is literal: "בנק" is also found inside "לבנק" and "בנקים".
+// Returns the keywords that begin in one text and end in the next one.
+function findKeywordsBetween(text, nextText, keywords) {
+    const joined = text + " " + nextText;
+
+    return keywords.filter(keyword =>
+        [...joined.matchAll(createKeywordPattern([keyword]))].some(match =>
+            match.index < text.length && match.index + match[0].length > text.length + 1));
+}
+
+// Letters that Hebrew attaches to the beginning of a word, such as "ב" in "בבנק" or "ושה" in "ושהבנק".
+// Every part is optional, so (?=...) first checks that there is at least one such letter.
+const PREFIX = "(?=[ושכהבלמ])ו?(?:כש|ש)?(?:מה|[הבלמכ])?";
+const NIQQUD = "\\u0591-\\u05BD\\u05BF-\\u05C7";
+const QUOTES = "\"'״׳”“’";
+
+// Builds one pattern that finds any of the keywords as whole words, ignoring letter case,
+// niqqud and quotation marks: "צהל" also finds "בצה״ל", but "לא" does not find "מלא".
 function createKeywordPattern(keywords) {
     const alternatives = [...keywords]
         .sort((a, b) => b.length - a.length)    // Prefer the longest matching expression.
-        .map(keyword => keyword
-            .replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
-            .replace(/\s+/g, "\\s+"));
+        .map(createKeywordSource);
 
-    return new RegExp(alternatives.join("|"), "giu");
+    // Quotation marks can be inside a word (צה"ל), so the letter after them is checked too.
+    const wordStart = `(?<![\\p{L}\\p{N}][${QUOTES}]?)`;
+    const wordEnd = `(?![${NIQQUD}${QUOTES}]*[\\p{L}\\p{N}])`;
+
+    return new RegExp(`${wordStart}(?:${alternatives.join("|")})${wordEnd}`, "giu");
+}
+
+function createKeywordSource(keyword) {
+    const words = keyword
+        .replace(new RegExp(`[${NIQQUD}${QUOTES}]`, "g"), "")
+        .match(/[\p{L}\p{N}]+/gu);
+
+    // A short word with a prefix is usually another word ("של" in "משל"), unless a mark separates them.
+    const separator = words[0].length > 2 ? `[${QUOTES}־-]?` : `[${QUOTES}־-]`;
+
+    return `(?:${PREFIX}${separator})?` + words
+        .map(word => [...word].join(`[${NIQQUD}${QUOTES}]*`))
+        .join("[\\s־–-]+");
 }

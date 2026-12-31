@@ -9,6 +9,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.sound.sampled.AudioFileFormat;
@@ -28,13 +29,16 @@ public final class TranscriptionService {
     private static final Logger LOGGER = Logger.getLogger(TranscriptionService.class.getName());
 
     private final Transcriber transcriber;
+    private final Consumer<TranscriptionResult> resultConsumer;
     private final BlockingQueue<AudioSegment> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final AtomicInteger droppedSegments = new AtomicInteger();
     private final Thread worker = new Thread(this::processQueue, "transcription-worker");
     private volatile boolean running;
 
-    public TranscriptionService(Transcriber transcriber) {
+    // resultConsumer is called by the worker thread after each transcribed segment
+    public TranscriptionService(Transcriber transcriber, Consumer<TranscriptionResult> resultConsumer) {
         this.transcriber = transcriber;
+        this.resultConsumer = resultConsumer;
     }
 
     public void start() {
@@ -83,8 +87,13 @@ public final class TranscriptionService {
         try {
             byte[] wavData = toWav(segment.getAudioData());
             List<Word> words = transcriber.transcribe(wavData, segment.getStartTimeMs());
-            double seconds = (System.nanoTime() - startedAt) / 1e9;
-            printResult(segment, words, seconds);
+            long processingTimeMs = (System.nanoTime() - startedAt) / 1_000_000;
+
+            TranscriptionResult result = new TranscriptionResult(
+                segment.getSegmentIndex(), segment.getStartTimeMs(), segment.getEndTimeMs(),
+                joinText(withoutOverlap(segment, words)), processingTimeMs);
+            printResult(result);
+            resultConsumer.accept(result);
         } catch (IOException | RuntimeException e) {
             LOGGER.log(Level.SEVERE, "Failed to transcribe segment " + segment.getSegmentIndex(), e);
         }
@@ -104,20 +113,23 @@ public final class TranscriptionService {
         return wav.toByteArray();
     }
 
-    private void printResult(AudioSegment segment, List<Word> words, double seconds) {
+    private static String joinText(List<Word> words) {
         List<String> texts = new ArrayList<>();
-        for (Word word : withoutOverlap(segment, words)) {
+        for (Word word : words) {
             texts.add(word.text);
         }
+        return String.join(" ", texts);
+    }
 
+    private void printResult(TranscriptionResult result) {
         System.out.printf("%n[Segment %d | %s - %s | took %.1fs | queue: %d | dropped: %d]%n%s%n",
-            segment.getSegmentIndex(),
-            formatTime(segment.getStartTimeMs()),
-            formatTime(segment.getEndTimeMs()),
-            seconds,
+            result.segmentIndex,
+            formatTime(result.startTimeMs),
+            formatTime(result.endTimeMs),
+            result.processingTimeMs / 1000.0,
             queue.size(),
             droppedSegments.get(),
-            texts.isEmpty() ? "(no speech)" : String.join(" ", texts));
+            result.text.isEmpty() ? "(no speech)" : result.text);
     }
 
     // Neighbouring segments share 2 seconds. Each one shows the half that is closer to it.
